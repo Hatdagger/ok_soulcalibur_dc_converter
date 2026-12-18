@@ -1,0 +1,30 @@
+[package]
+name = "ok_soulcalibur_dc_converter"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Extracts Soulcalibur (Dreamcast, USA T-1401N) fighters from your own disc for OpenKumite"
+
+[[bin]]
+name = "okconv-scdc"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:ok_converter_common", "dep:serde_json", "dep:image"]
+
+[dependencies]
+anyhow = "1"
+# Dreamcast images (.cdi, .gdi) need ok_converter_common with Dreamcast support (see README)
+ok_converter_common = { optional = true, git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
+serde_json = { version = "1", optional = true }
+image = { optional = true, version = "0.25", default-features = false, features = ["png"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.dev]
+opt-level = 2

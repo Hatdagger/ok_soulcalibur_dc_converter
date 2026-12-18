@@ -1,0 +1,8 @@
+/target
+/out
+*.cdi
+*.gdi
+*.bin
+*.chd
+*.7z
+*.DAT

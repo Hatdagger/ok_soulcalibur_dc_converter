@@ -1,0 +1,56 @@
+# OpenKumite Soulcalibur (Dreamcast) converter
+
+Extracts the fighters of your own **Soulcalibur** disc (Dreamcast, USA, T-1401N) for
+[OpenKumite](https://github.com/openkumite/openkumite). This repository contains the converter only: no disc
+content. Keep your disc image and the extracted files private.
+
+## Status
+
+| Part | State |
+|---|---|
+| Disc images | `.cdi` (DiscJuggler self-boot), `.gdi`, and every format ok_converter_common reads |
+| `.DAT` archives (`olnk`) and packages | done |
+| Compression ("nlz") | done |
+| Fighter models: skeleton, bind pose, skin weights, strips, UVs | done: 19 fighters, 45 costumes |
+| Textures (256×256 twiddled YUV 4:2:2) | done; transparent texels (shown green/magenta) not yet keyed out |
+| Motions (`HUMAN.DAT` slot 4 packages), weapons, stages, moves | not started |
+
+Fighter names come from looking at the models; the game's own roster table is not decoded yet.
+
+## Use
+
+```sh
+cargo run --release -- "Soul Calibur (U).cdi" out
+```
+
+INPUT can also be a folder of the disc's files or `HUMAN.DAT` itself. The output has `fighters/fNN_cK.glb`
+(fighter group NN, costume K) and `catalog.json`. Open the `.glb` files in any glTF viewer.
+
+Reading `.cdi` and `.gdi` images needs ok_converter_common with Dreamcast support. Until that is merged
+upstream, point Cargo at a checkout of it:
+
+```sh
+cargo run --release --config 'patch."https://github.com/openkumite/ok_converter_common".ok_converter_common.path="../ok_converter_common"' -- DISC out
+```
+
+To check every costume against your disc: `OK_SCDC_HUMAN=/path/HUMAN.DAT cargo test --release -- --ignored`.
+
+## Formats
+
+- **Archives:** `u32 count`, `olnk`, `u32 payload base`, `u32 payload size`, then (offset, size) pairs; empty
+  slots keep their index. Packages inside: `u32 n` and `n + 1` offsets.
+- **HUMAN.DAT:** ten slots per fighter. Slots 0–3 are costumes: 9-part packages whose part 0 is the
+  compressed model followed by its texture pages.
+- **Models** ([`src/model.rs`](src/model.rs)): 32-byte bone records (rotation applied Y, X, Z in 1/65536 turns;
+  position in 1/16000 m; parent), per-bone blocks of weighted vertices `(x·w, y·w, z·w, w)` whose low weight bits
+  index the shared vertex (summed over its bones), then triangle strips grouped by texture state.
+- **Textures** ([`src/texture.rs`](src/texture.rs)): YUV 4:2:2 in PowerVR twiddled order; within each 2×2 block,
+  words 0 and 2 (and 1 and 3) share chroma.
+
+## Credits
+
+- Compression decoder ported from spaztron64's [sc1_model_reader](https://github.com/spaztron64/sc1_model_reader)
+  (MIT).
+- Model layout first documented by spaztron64 and mariokart64n ([mxs_soul_calibur1](https://github.com/coreynguyen/mxs_soul_calibur1),
+  ResHax); used here as documentation only.
+- Disc layout: [iamsh4/dc-soulcalibur](https://github.com/iamsh4/dc-soulcalibur).
