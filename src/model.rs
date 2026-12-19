@@ -88,6 +88,29 @@ pub fn inverse_rigid(m: &Mat) -> Mat {
 
 /// The rotation of angles in 1/65536 turns, applied Y then X then Z (checked: other orders break the arms).
 pub fn rotation(rx: i16, ry: i16, rz: i16) -> Mat {
+    let [x, y, z] = axes(rx, ry, rz);
+    mul(&mul(&y, &x), &z)
+}
+
+/// A motion frame's bone rotation, as the game builds it: X, then Y, then Z (row vectors), unlike the model's own
+/// rest rotations ([`rotation`]: Y, then X, then Z). Stances read with the rest order stand with legs bent sideways
+/// and feet off the floor; with this order every fighter's stance stands on both feet.
+pub fn motion_rotation(rx: i16, ry: i16, rz: i16) -> Mat {
+    let [x, y, z] = axes(rx, ry, rz);
+    mul(&mul(&x, &y), &z)
+}
+
+/// The angles `(rx, ry, rz)` of a rotation as [`motion_rotation`] builds it.
+pub fn motion_angles(m: &Mat) -> [i16; 3] {
+    let angle = |a: f32| (a * 32768.0 / std::f32::consts::PI).round() as i32 as u16 as i16;
+    let y = (-m[0][2]).clamp(-1.0, 1.0).asin();
+    let z = m[0][1].atan2(m[0][0]);
+    let x = m[1][2].atan2(m[2][2]);
+    [angle(x), angle(y), angle(z)]
+}
+
+/// The three single-axis rotations of `(rx, ry, rz)`.
+fn axes(rx: i16, ry: i16, rz: i16) -> [Mat; 3] {
     let a = |r: i16| f32::from(r) * std::f32::consts::PI / 32768.0;
     let (sx, cx) = a(rx).sin_cos();
     let (sy, cy) = a(ry).sin_cos();
@@ -110,7 +133,7 @@ pub fn rotation(rx: i16, ry: i16, rz: i16) -> Mat {
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    mul(&mul(&y, &x), &z)
+    [x, y, z]
 }
 
 #[derive(Debug, Clone)]
@@ -498,6 +521,28 @@ mod tests {
             for (c, v) in row.iter().enumerate() {
                 assert!((v - if r == c { 1.0 } else { 0.0 }).abs() < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn motion_angles_invert_motion_rotation() {
+        for r in [
+            [1000i16, -2000, 3000],
+            [-12000, 5000, 20000],
+            [6513, -985, 15989],
+        ] {
+            let (a, b) = (
+                motion_rotation(r[0], r[1], r[2]),
+                motion_rotation_of(motion_angles(&motion_rotation(r[0], r[1], r[2]))),
+            );
+            for i in 0..3 {
+                for j in 0..3 {
+                    assert!((a[i][j] - b[i][j]).abs() < 1e-3, "{r:?}");
+                }
+            }
+        }
+        fn motion_rotation_of([x, y, z]: [i16; 3]) -> Mat {
+            motion_rotation(x, y, z)
         }
     }
 }

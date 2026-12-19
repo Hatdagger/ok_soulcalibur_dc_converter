@@ -358,7 +358,7 @@ fn positions(bones: &[model::Bone], f: &motion::Frame) -> Vec<[f32; 3]> {
     let mut world: Vec<model::Mat> = Vec::with_capacity(motion::BONES);
     for (i, b) in bones.iter().take(motion::BONES).enumerate() {
         let [x, y, z] = f.rotations[i];
-        let mut local = model::rotation(x, y, z);
+        let mut local = model::motion_rotation(x, y, z);
         let at = match b.parent {
             None => f.root,
             Some(_) => b.position.map(|p| f32::from(p) / model::UNITS),
