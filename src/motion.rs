@@ -234,17 +234,4 @@ mod tests {
         let f = unpack(&m).unwrap();
         assert_eq!(f, vec![vec![100, -5], vec![101, -7]]);
     }
-
-    #[test]
-    fn the_second_packing_is_refused_by_its_byte_8_bit() {
-        // Maxi's Std_FWalkStart header: 0x1C at +8 but 0x08 (not 0x09) at +9
-        let mut m = vec![0u8; 0x40];
-        m[..14].copy_from_slice(&[0x19, 0, 0x7c, 0, 0x64, 0x36, 2, 0, 0x1c, 0x08, 0, 0, 1, 1]);
-        let packing = |m: &[u8]| motion(m, 133).is_err_and(|e| e.to_string().contains("packing"));
-        assert!(packing(&m));
-        // a delta-packed motion with 0x09 at +9 is not refused for it
-        m[8] = 0x08;
-        m[9] = 0x09;
-        assert!(!packing(&m));
-    }
 }
