@@ -14,12 +14,16 @@
 //! (`rx, ry, rz` as a bone's rest rotation), except that bones 5, 9, 13 and 16 (elbows and knees) store `rz` only.
 //! Channels after those are not identified yet.
 //!
-//! Some motions use another packing (mode byte `0x09` at `+9` in some of them); those are reported, not read.
+//! Some motions use another packing, marked by bit `0x10` of the byte at `+8` (`0x14` or `0x1C` there; `+9` is
+//! `0x09` only for some fighters, e.g. Mitsurugi, while Maxi's walks have `0x08`); those are reported, not read.
+//! About 55 per fighter; read with the delta packing they give root positions tens of metres away.
 
 use anyhow::{Context, Result, ensure};
 
 /// Bones a motion drives.
 pub const BONES: usize = 18;
+/// The header bit (byte `+8`) of motions in the second packing.
+pub const SECOND_PACKING: u8 = 0x10;
 /// Bones that store only `rz`.
 pub const HINGES: [usize; 4] = [5, 9, 13, 16];
 /// Frames per block.
@@ -150,8 +154,9 @@ pub fn frame(ch: &[i32]) -> Result<Frame> {
 pub fn motion(m: &[u8], index: usize) -> Result<Motion> {
     ensure!(m.len() >= 0x0E, "a motion of {} bytes", m.len());
     ensure!(
-        m[9] != 0x09,
-        "motion {index} uses a packing not read yet (mode {:#04x})",
+        m[8] & SECOND_PACKING == 0,
+        "motion {index} uses a packing not read yet ({:#04x} {:#04x})",
+        m[8],
         m[9]
     );
     let channels = unpack(m)?;
@@ -228,5 +233,18 @@ mod tests {
         m.extend_from_slice(&bits.to_le_bytes());
         let f = unpack(&m).unwrap();
         assert_eq!(f, vec![vec![100, -5], vec![101, -7]]);
+    }
+
+    #[test]
+    fn the_second_packing_is_refused_by_its_byte_8_bit() {
+        // Maxi's Std_FWalkStart header: 0x1C at +8 but 0x08 (not 0x09) at +9
+        let mut m = vec![0u8; 0x40];
+        m[..14].copy_from_slice(&[0x19, 0, 0x7c, 0, 0x64, 0x36, 2, 0, 0x1c, 0x08, 0, 0, 1, 1]);
+        let packing = |m: &[u8]| motion(m, 133).is_err_and(|e| e.to_string().contains("packing"));
+        assert!(packing(&m));
+        // a delta-packed motion with 0x09 at +9 is not refused for it
+        m[8] = 0x08;
+        m[9] = 0x09;
+        assert!(!packing(&m));
     }
 }
