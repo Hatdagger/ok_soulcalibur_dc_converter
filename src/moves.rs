@@ -11,7 +11,14 @@
 //! - `h[1]` transitions of 12 bytes: `u8` direction (numpad 1-9, 0 any; 31, 38 and 39 are other operations), `u8` how
 //!   many conditions it needs, `u16` buttons (`0x80` A, `0x40` B, `0x20` K, `0x10` G pressed; `0x1000` none), four
 //!   bytes, `u16` target action (bit 15: not an action), `u16` first condition. A list is in priority order;
-//!   - `h[2]` × 8, `h[3]` × 4 and `h[4]` × 4 bytes (other transitions and the conditions; not needed here);
+//!   - `h[2]` × 8 bytes (other transitions), then `h[3]` conditions of 4 bytes (`u8` test, `u8` flags, `u16`
+//!     argument; a transition's run of them starts at its last `u16`), then `h[4]` × 4 bytes;
+//!
+//!   The game tries a transition's conditions in order and takes it only if all hold. Tests with flag `0x80` are
+//!   kept and checked later in the move (timing: Kilik's `Std_AB` runs on to `Std_AB2` on test `0x1E`). Test `0xAF`
+//!   holds for a fighter whose character record's alternate flag is clear, `0xB0` when it is set (see
+//!   [`crate::fighters::alternates`]): Hwangseong takes the `sub` versions of the moves he shares with Seung Mina,
+//!   and Xianghua's and Astaroth's two-button moves need the flag clear.
 //! - `h[5]` hit records of 36 bytes: byte 2 the kind (`0x08` the weapon, `0x04` / `0x02`
 //!   a kick, by either leg), byte 4 the damage, bytes 6 and 7 the
 //!   first and last frames that can hit, byte 30 how it is guarded (`0x02` hits a crouching opponent, `0x08`
@@ -34,6 +41,8 @@ const ACTIONS: usize = 0x2B4;
 pub const A: u16 = 0x80;
 pub const B: u16 = 0x40;
 pub const K: u16 = 0x20;
+/// A transition that needs no button.
+const NO_BUTTON: u16 = 0x1000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
@@ -51,6 +60,16 @@ pub struct Transition {
     pub buttons: u16,
     /// the action it starts (`None`: another operation)
     pub target: Option<usize>,
+    /// its conditions: entries `first..first + conditions` of [`Table::conditions`]
+    pub first: usize,
+}
+
+/// One condition of a transition: a test of the fighter's state that must hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Condition {
+    pub op: u8,
+    pub flags: u8,
+    pub arg: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,6 +106,7 @@ pub struct Table {
     pub transitions: Vec<Transition>,
     pub categories: Vec<Range<usize>>,
     pub hits: Vec<Hit>,
+    pub conditions: Vec<Condition>,
 }
 
 fn u16_at(d: &[u8], o: usize) -> Result<u16> {
@@ -132,6 +152,7 @@ impl Table {
                     conditions: d[o + 1],
                     buttons: u16_at(d, o + 2)?,
                     target: (target & 0x8000 == 0).then_some(usize::from(target)),
+                    first: usize::from(u16_at(d, o + 10)?),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -177,12 +198,31 @@ impl Table {
                 }
             })
             .collect();
+        let pool_at = trans_at + 12 * h[1] + 8 * h[2];
+        let conditions = (0..h[3])
+            .map(|k| {
+                let o = pool_at + 4 * k;
+                Ok(Condition {
+                    op: d[o],
+                    flags: d[o + 1],
+                    arg: u16_at(d, o + 2)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Table {
             actions,
             transitions,
             categories,
             hits,
+            conditions,
         })
+    }
+
+    /// A transition's conditions.
+    pub fn conditions_of(&self, t: &Transition) -> &[Condition] {
+        self.conditions
+            .get(t.first..t.first + usize::from(t.conditions))
+            .unwrap_or_default()
     }
 
     /// The action named `name`.
@@ -209,6 +249,15 @@ pub fn tables(human: &[u8], f: usize) -> Result<(Table, Table)> {
     Ok((part(2)?, part(3)?))
 }
 
+/// A later hit of a strike that hits more than once (the same motion runs on into another action).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowHit {
+    pub live: [u32; 2],
+    pub damage: i32,
+    pub level: &'static str,
+    pub bone: usize,
+}
+
 /// A strike a button press starts from the standing stance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Strike {
@@ -221,6 +270,8 @@ pub struct Strike {
     pub level: &'static str,
     /// the driven bone (a hand or a foot) that travels furthest over the live frames
     pub bone: usize,
+    /// its later hits, in order (Kilik's five-hit `A+B`, Maxi's `B+K` flurry)
+    pub then: Vec<FollowHit>,
 }
 
 /// What a fighter's motions are for, as OpenKumite's `sc1/moves/fNN.json` takes it.
@@ -233,6 +284,60 @@ pub struct Moves {
     pub hit: Option<usize>,
     pub down: Option<usize>,
     pub strikes: Vec<Strike>,
+}
+
+/// Test `0xAF`: the fighter's alternate flag is clear; `0xB0`: it is set.
+const PLAIN: u8 = 0xAF;
+const ALTERNATE: u8 = 0xB0;
+/// A condition kept for later in the move rather than tested when the transition is tried.
+const LATER: u8 = 0x80;
+
+/// Whether a condition holds for a fighter standing in neutral (`alternate`: its character record's flag, if known).
+/// `None`: it tests something this reader does not follow.
+fn holds(c: &Condition, alternate: Option<bool>) -> Option<bool> {
+    match (c.op, c.flags) {
+        (PLAIN, 0) => alternate.map(|a| !a),
+        (ALTERNATE, 0) => alternate,
+        _ => None,
+    }
+}
+
+/// Whether a transition is taken from standing neutral: all its conditions are known to hold.
+fn taken(t: &Table, tr: &Transition, alternate: Option<bool>) -> bool {
+    t.conditions_of(tr)
+        .iter()
+        .all(|c| holds(c, alternate) == Some(true))
+}
+
+/// The actions a strike's motion runs on into without a press: each later hit of a multi-hit strike, in order. The
+/// game moves on through a pressless transition whose conditions are all checked later in the move (timing) to an
+/// action on the same motion with a later hit.
+fn follow_ups<'a>(t: &'a Table, first: &'a Action) -> Vec<&'a Action> {
+    let mut out: Vec<&Action> = Vec::new();
+    let mut at = first;
+    let mut end = at.hit.and_then(|k| t.hits.get(k)).map_or(0, |h| h.live[1]);
+    while out.len() < 16 {
+        let next = t
+            .transitions
+            .get(at.transitions.clone())
+            .unwrap_or_default()
+            .iter()
+            .find_map(|tr| {
+                let a = t.actions.get(tr.target?)?;
+                let h = t.hits.get(a.hit?)?;
+                let later = t.conditions_of(tr).iter().all(|c| c.flags & LATER != 0);
+                (matches!(tr.buttons, 0 | NO_BUTTON)
+                    && later
+                    && a.motion == first.motion
+                    && h.live[0] > end)
+                    .then_some((a, h.live[1]))
+            });
+        let Some((a, e)) = next else { break };
+        out.push(a);
+        at = a;
+        end = e;
+    }
+    out
 }
 
 /// Button presses tried, single buttons first.
@@ -300,6 +405,17 @@ fn hitting_bone(
 /// strikes its standing stance's own list gives each button press (the first transition from neutral with no
 /// conditions, as the game tries them in order). Only motions in `motions` (the ones that were read) are used.
 pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves> {
+    moves_for(human, f, motions, None)
+}
+
+/// [`moves`], knowing the fighter's alternate flag ([`crate::fighters::alternates`]), so the moves that test it
+/// (two-button moves for many fighters) count too.
+pub fn moves_for(
+    human: &[u8],
+    f: usize,
+    motions: &[motion::Motion],
+    alternate: Option<bool>,
+) -> Result<Moves> {
     let (own, shared) = tables(human, f)?;
     let costume = fighters::costume(
         olnk::entries(human)?
@@ -322,7 +438,9 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
         let Some(a) = own.transitions[neutral.clone()]
             .iter()
             // direction 0 is any direction: Voldo's, Siegfried's and Nightmare's B+K enter a stance from neutral too
-            .find(|t| matches!(t.direction, 0 | 5) && t.buttons == press && t.conditions == 0)
+            .find(|t| {
+                matches!(t.direction, 0 | 5) && t.buttons == press && taken(&own, t, alternate)
+            })
             .and_then(|t| own.actions.get(t.target?))
         else {
             continue;
@@ -336,6 +454,21 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
             continue;
         };
         let live = [u32::from(h.live[0]), u32::from(h.live[1])];
+        let bones = &costume.model.bones;
+        let then = follow_ups(&own, a)
+            .into_iter()
+            .filter_map(|b| own.hits.get(b.hit?))
+            .map(|h| {
+                let live = [u32::from(h.live[0]), u32::from(h.live[1])];
+                FollowHit {
+                    live,
+                    damage: i32::from(h.damage),
+                    level: h.level(),
+                    bone: hitting_bone(bones, m, live, if h.kick() { FEET } else { HANDS }),
+                }
+            })
+            .filter(|x| (x.live[1] as usize) < m.frames.len())
+            .collect();
         strikes.push(Strike {
             buttons: buttons.into(),
             action: a.name.clone(),
@@ -349,6 +482,7 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
                 live,
                 if h.kick() { FEET } else { HANDS },
             ),
+            then,
         });
     }
     Ok(Moves {
@@ -370,9 +504,19 @@ impl Moves {
             .strikes
             .iter()
             .map(|s| {
+                let then: Vec<String> = s
+                    .then
+                    .iter()
+                    .map(|x| {
+                        format!(
+                            "{{\"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}}}",
+                            x.live[0], x.live[1], x.damage, x.level, x.bone
+                        )
+                    })
+                    .collect();
                 format!(
-                    "    {{\"buttons\": \"{}\", \"motion\": {}, \"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}}}",
-                    s.buttons, s.motion, s.live[0], s.live[1], s.damage, s.level, s.bone
+                    "    {{\"buttons\": \"{}\", \"motion\": {}, \"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}, \"then\": [{}]}}",
+                    s.buttons, s.motion, s.live[0], s.live[1], s.damage, s.level, s.bone, then.join(", ")
                 )
             })
             .collect();
@@ -422,6 +566,12 @@ mod tests {
                 damage: 8,
                 level: "mid",
                 bone: 6,
+                then: vec![FollowHit {
+                    live: [9, 10],
+                    damage: 4,
+                    level: "high",
+                    bone: 10,
+                }],
             }],
             ..Default::default()
         };
@@ -429,7 +579,8 @@ mod tests {
         assert!(
             j.contains("\"stance\": 3")
                 && j.contains("\"walk_back\": null")
-                && j.contains("\"live\": [6, 7]"),
+                && j.contains("\"live\": [6, 7]")
+                && j.contains("\"then\": [{\"live\": [9, 10], \"damage\": 4"),
             "{j}"
         );
     }

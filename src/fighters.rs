@@ -210,3 +210,29 @@ pub fn motions_with_shared(
     );
     Ok(out)
 }
+
+/// Bytes in a character record of the game program's character table.
+const RECORD: usize = 40;
+/// Records the table holds (the fighters' groups, then two more).
+const RECORDS: usize = 22;
+/// Records whose bytes 9 and 11 hold their own number, which finds the table in the program.
+const SELF_NUMBERED: [usize; 13] = [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15];
+
+/// Each fighter group's alternate flag, from the character table in the game program (`1ST_READ.BIN`): byte 10 of
+/// the group's 40-byte record, which the game copies into the fighter when a fight starts. Move conditions `0xAF`
+/// and `0xB0` test it (see [`crate::moves`]). The table is found by its shape (records numbering themselves).
+pub fn alternates(program: &[u8]) -> Result<Vec<bool>> {
+    let len = RECORD * RECORDS;
+    let at = (0..program.len().saturating_sub(len))
+        .step_by(4)
+        .find(|&o| {
+            SELF_NUMBERED.iter().all(|&k| {
+                program[o + RECORD * k + 9] as usize == k
+                    && program[o + RECORD * k + 11] as usize == k
+            })
+        })
+        .context("no character table in the game program")?;
+    Ok((0..RECORDS)
+        .map(|k| program[at + RECORD * k + 10] != 0)
+        .collect())
+}

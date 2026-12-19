@@ -73,6 +73,18 @@ fn main() -> Result<()> {
     let data = src.read("HUMAN.DAT")?.context("no HUMAN.DAT")?;
     // the shared motion bank (most of Ivy's moves); without it those motions are left out
     let cinit = src.read("CINIT.DAT")?;
+    // the character table in the game program says which fighters take the alternate versions of shared moves
+    let alternates = match src.read("1ST_READ.BIN")?.map(|p| fighters::alternates(&p)) {
+        Some(Ok(a)) => Some(a),
+        Some(Err(e)) => {
+            eprintln!("{e:#}: moves that test the alternate flag are left out");
+            None
+        }
+        None => {
+            eprintln!("no 1ST_READ.BIN: moves that test the alternate flag are left out");
+            None
+        }
+    };
     if cinit.is_none() {
         eprintln!("no CINIT.DAT: the shared motions are left out");
     }
@@ -106,15 +118,16 @@ fn main() -> Result<()> {
     for (f, costumes) in all.iter().enumerate() {
         let Some(c) = costumes.first() else { continue };
         let mut skipped = 0;
-        let mut list = match fighters::motions_with_shared(&data, cinit.as_deref(), f, &mut |_, _| {
-            skipped += 1
-        }) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("fighter {f} motions: {e:#}");
-                continue;
-            }
-        };
+        let mut list =
+            match fighters::motions_with_shared(&data, cinit.as_deref(), f, &mut |_, _| {
+                skipped += 1
+            }) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("fighter {f} motions: {e:#}");
+                    continue;
+                }
+            };
         if skipped > 0 {
             eprintln!("fighter {f}: {skipped} motions not read");
         }
@@ -127,7 +140,8 @@ fn main() -> Result<()> {
             entry["motions"] = json!({"file": file, "count": list.len()});
         }
         // what the motions are for, as OpenKumite reads it
-        match moves::moves(&data, f, &list) {
+        let alternate = alternates.as_ref().and_then(|a| a.get(f).copied());
+        match moves::moves_for(&data, f, &list, alternate) {
             Ok(m) => {
                 let file = format!("moves/f{f:02}.json");
                 std::fs::create_dir_all(out.join("moves"))?;
