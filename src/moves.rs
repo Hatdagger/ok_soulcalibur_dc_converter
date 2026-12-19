@@ -8,7 +8,7 @@
 //! - `h[0]` actions of 32 bytes: `u16` motion at `+0x08`, first transition at `+0x0A` (a list runs to the next
 //!   action's), hit record at `+0x10` (`0xFFFF` none; bit 15 set: a throw), ASCII name at `+0x1E` (offset into the
 //!   last `h[11]` bytes of the part; names such as `mot_Std_A`);
-//! - `h[1]` transitions of 12 bytes: `u8` direction (numpad 1-9; 31, 38 and 39 are other operations), `u8` how
+//! - `h[1]` transitions of 12 bytes: `u8` direction (numpad 1-9, 0 any; 31, 38 and 39 are other operations), `u8` how
 //!   many conditions it needs, `u16` buttons (`0x80` A, `0x40` B, `0x20` K, `0x10` G pressed; `0x1000` none), four
 //!   bytes, `u16` target action (bit 15: not an action), `u16` first condition. A list is in priority order;
 //!   - `h[2]` × 8, `h[3]` × 4 and `h[4]` × 4 bytes (other transitions and the conditions; not needed here);
@@ -321,7 +321,8 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
     for (press, buttons) in PRESSES {
         let Some(a) = own.transitions[neutral.clone()]
             .iter()
-            .find(|t| t.direction == 5 && t.buttons == press && t.conditions == 0)
+            // direction 0 is any direction: Voldo's, Siegfried's and Nightmare's B+K enter a stance from neutral too
+            .find(|t| matches!(t.direction, 0 | 5) && t.buttons == press && t.conditions == 0)
             .and_then(|t| own.actions.get(t.target?))
         else {
             continue;
@@ -330,6 +331,7 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
         if strikes.iter().any(|s| s.action == a.name) {
             continue;
         }
+        // nor does a stance, which has no hit record (Voldo's B+K Mantis Crawl)
         let (Some(h), Some(m)) = (a.hit.and_then(|k| own.hits.get(k)), motion(a.motion)) else {
             continue;
         };
