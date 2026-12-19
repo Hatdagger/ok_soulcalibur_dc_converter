@@ -17,8 +17,8 @@
 //!   The game tries a transition's conditions in order and takes it only if all hold. Tests with flag `0x80` are
 //!   kept and checked later in the move (timing: Kilik's `Std_AB` runs on to `Std_AB2` on test `0x1E`). Test `0xAF`
 //!   holds for a fighter whose character record's alternate flag is clear, `0xB0` when it is set (see
-//!   [`crate::fighters::alternates`]): Hwangseong takes the `sub` versions of the moves he shares with Seung Mina,
-//!   and Xianghua's and Astaroth's two-button moves need the flag clear.
+//!   [`crate::fighters::alternates`]): Seung Mina, Hwangseong, Rock, Lizardman and Yoshimitsu take the `sub`
+//!   versions, and Xianghua's and Astaroth's two-button moves need the flag clear.
 //! - `h[5]` hit records of 36 bytes: byte 2 the kind (`0x08` the weapon, `0x04` / `0x02`
 //!   a kick, by either leg), byte 4 the damage, bytes 6 and 7 the
 //!   first and last frames that can hit, byte 30 how it is guarded (`0x02` hits a crouching opponent, `0x08`

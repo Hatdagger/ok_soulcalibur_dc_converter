@@ -19,6 +19,11 @@ content. Keep your disc image and the extracted files private.
 | Shared motions (`CINIT.DAT` entry 0, part 0: 620 motions in the same packing, numbered 4096 and up in the action tables) | done: each fighter's `motions/fNN_motions.glb` also holds the shared motions its tables use (special throws, many reactions, and most of Ivy's moves, her standing A / B / K among them) |
 | Moves (`HUMAN.DAT` slot 4, parts 2 and 3: actions and their names, command lists, hit records) | started: `moves/fNN.json` gives each fighter's stance, walks, guard, a hit reaction, a down pose and the neutral A / B / K (and two-button) strikes with damage, live frames, height and hitting bone, and each later hit of a multi-hit strike. Conditions are read; the alternate-flag tests (`0xAF` / `0xB0`, from the character table in `1ST_READ.BIN`) are followed, other conditioned moves are left out |
 
+Edge Master (group 15) and Inferno (group 18) have no motions or move tables of their own: the game gives them another
+fighter's moves each round, drawn at random without repeating recent picks. `fighters::borrows`, `fighters::lenders`
+and `fighters::borrowers` (from the character table in `1ST_READ.BIN`, whose record `g + 1` is group `g`) say who
+borrows and from whom; OpenKumite does the drawing.
+
 Fighter names come from looking at the models; the order matches the voice-test list in `1ST_READ.BIN` (Mitsurugi, Mina, Taki, Maxi, Voldo, …). The game's own roster table is not decoded yet.
 
 ## Use
