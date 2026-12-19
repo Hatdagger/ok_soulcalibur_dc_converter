@@ -272,6 +272,8 @@ pub struct Strike {
     pub bone: usize,
     /// its later hits, in order (Kilik's five-hit `A+B`, Maxi's `B+K` flurry)
     pub then: Vec<FollowHit>,
+    /// the strikes a press during it chains into (strings: Mitsurugi's `A`, `A` runs `Std_A` into `Std_A_A`)
+    pub next: Vec<Strike>,
 }
 
 /// What a fighter's motions are for, as OpenKumite's `sc1/moves/fNN.json` takes it.
@@ -408,6 +410,78 @@ pub fn moves(human: &[u8], f: usize, motions: &[motion::Motion]) -> Result<Moves
     moves_for(human, f, motions, None)
 }
 
+/// How deep strings chain (Kilik's longest is four presses).
+const CHAIN: usize = 5;
+
+/// Action `a` as a strike `buttons` start, with its later hits and the strikes a press during it chains into (`None`:
+/// it does not hit, or its motion was not read). `path`: the actions chained so far, so a loop is not followed.
+fn strike(
+    t: &Table,
+    a: &Action,
+    buttons: &str,
+    motions: &[motion::Motion],
+    bones: &[model::Bone],
+    alternate: Option<bool>,
+    path: &mut Vec<usize>,
+) -> Option<Strike> {
+    let h = t.hits.get(a.hit?)?;
+    let m = motions.iter().find(|m| m.index == a.motion)?;
+    let live = [u32::from(h.live[0]), u32::from(h.live[1])];
+    let then = follow_ups(t, a)
+        .into_iter()
+        .filter_map(|b| t.hits.get(b.hit?))
+        .map(|h| {
+            let live = [u32::from(h.live[0]), u32::from(h.live[1])];
+            FollowHit {
+                live,
+                damage: i32::from(h.damage),
+                level: h.level(),
+                bone: hitting_bone(bones, m, live, if h.kick() { FEET } else { HANDS }),
+            }
+        })
+        .filter(|x| (x.live[1] as usize) < m.frames.len())
+        .collect();
+    let me = t.actions.iter().position(|x| std::ptr::eq(x, a))?;
+    path.push(me);
+    let mut next: Vec<Strike> = Vec::new();
+    if path.len() < CHAIN {
+        let list = t.transitions.get(a.transitions.clone()).unwrap_or_default();
+        for (press, name) in PRESSES {
+            let Some(target) = list
+                .iter()
+                .find(|tr| {
+                    matches!(tr.direction, 0 | 5) && tr.buttons == press && taken(t, tr, alternate)
+                })
+                .and_then(|tr| tr.target)
+            else {
+                continue;
+            };
+            if path.contains(&target) || next.iter().any(|n| n.action == t.actions[target].name) {
+                continue;
+            }
+            if let Some(n) = t
+                .actions
+                .get(target)
+                .and_then(|b| strike(t, b, name, motions, bones, alternate, path))
+            {
+                next.push(n);
+            }
+        }
+    }
+    path.pop();
+    Some(Strike {
+        buttons: buttons.into(),
+        action: a.name.clone(),
+        motion: a.motion,
+        live,
+        damage: i32::from(h.damage),
+        level: h.level(),
+        bone: hitting_bone(bones, m, live, if h.kick() { FEET } else { HANDS }),
+        then,
+        next,
+    })
+}
+
 /// [`moves`], knowing the fighter's alternate flag ([`crate::fighters::alternates`]), so the moves that test it
 /// (two-button moves for many fighters) count too.
 pub fn moves_for(
@@ -450,40 +524,17 @@ pub fn moves_for(
             continue;
         }
         // nor does a stance, which has no hit record (Voldo's B+K Mantis Crawl)
-        let (Some(h), Some(m)) = (a.hit.and_then(|k| own.hits.get(k)), motion(a.motion)) else {
-            continue;
-        };
-        let live = [u32::from(h.live[0]), u32::from(h.live[1])];
-        let bones = &costume.model.bones;
-        let then = follow_ups(&own, a)
-            .into_iter()
-            .filter_map(|b| own.hits.get(b.hit?))
-            .map(|h| {
-                let live = [u32::from(h.live[0]), u32::from(h.live[1])];
-                FollowHit {
-                    live,
-                    damage: i32::from(h.damage),
-                    level: h.level(),
-                    bone: hitting_bone(bones, m, live, if h.kick() { FEET } else { HANDS }),
-                }
-            })
-            .filter(|x| (x.live[1] as usize) < m.frames.len())
-            .collect();
-        strikes.push(Strike {
-            buttons: buttons.into(),
-            action: a.name.clone(),
-            motion: a.motion,
-            live,
-            damage: i32::from(h.damage),
-            level: h.level(),
-            bone: hitting_bone(
-                &costume.model.bones,
-                m,
-                live,
-                if h.kick() { FEET } else { HANDS },
-            ),
-            then,
-        });
+        if let Some(st) = strike(
+            &own,
+            a,
+            buttons,
+            motions,
+            &costume.model.bones,
+            alternate,
+            &mut Vec::new(),
+        ) {
+            strikes.push(st);
+        }
     }
     Ok(Moves {
         stance,
@@ -496,6 +547,35 @@ pub fn moves_for(
     })
 }
 
+impl Strike {
+    /// As one entry of `strikes` (or of a strike's `next`).
+    fn json(&self) -> String {
+        let then: Vec<String> = self
+            .then
+            .iter()
+            .map(|x| {
+                format!(
+                    "{{\"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}}}",
+                    x.live[0], x.live[1], x.damage, x.level, x.bone
+                )
+            })
+            .collect();
+        let next: Vec<String> = self.next.iter().map(Strike::json).collect();
+        format!(
+            "{{\"buttons\": \"{}\", \"motion\": {}, \"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}, \"then\": [{}], \"next\": [{}]}}",
+            self.buttons,
+            self.motion,
+            self.live[0],
+            self.live[1],
+            self.damage,
+            self.level,
+            self.bone,
+            then.join(", "),
+            next.join(", ")
+        )
+    }
+}
+
 impl Moves {
     /// As OpenKumite's `sc1/moves/fNN.json`.
     pub fn json(&self) -> String {
@@ -503,22 +583,7 @@ impl Moves {
         let strikes: Vec<String> = self
             .strikes
             .iter()
-            .map(|s| {
-                let then: Vec<String> = s
-                    .then
-                    .iter()
-                    .map(|x| {
-                        format!(
-                            "{{\"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}}}",
-                            x.live[0], x.live[1], x.damage, x.level, x.bone
-                        )
-                    })
-                    .collect();
-                format!(
-                    "    {{\"buttons\": \"{}\", \"motion\": {}, \"live\": [{}, {}], \"damage\": {}, \"level\": \"{}\", \"bone\": {}, \"then\": [{}]}}",
-                    s.buttons, s.motion, s.live[0], s.live[1], s.damage, s.level, s.bone, then.join(", ")
-                )
-            })
+            .map(|s| format!("    {}", s.json()))
             .collect();
         format!(
             "{{\n  \"stance\": {},\n  \"walk_forward\": {},\n  \"walk_back\": {},\n  \"guard\": {},\n  \"hit\": {},\n  \"down\": {},\n  \"strikes\": [\n{}\n  ]\n}}\n",
@@ -572,6 +637,7 @@ mod tests {
                     level: "high",
                     bone: 10,
                 }],
+                next: Vec::new(),
             }],
             ..Default::default()
         };
