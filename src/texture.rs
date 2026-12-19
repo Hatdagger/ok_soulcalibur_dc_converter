@@ -101,6 +101,40 @@ pub fn page(d: &[u8], format: Format) -> Result<Vec<u8>> {
     }
 }
 
+/// How rough a decoded page is: the mean colour step between neighbouring texels. Read in the wrong format a page
+/// turns to noise, so the format that reads smoothest is the page's own.
+fn roughness(rgba: &[u8]) -> f64 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for y in 0..SIDE {
+        for x in 0..SIDE - 1 {
+            let (a, b) = (4 * (y * SIDE + x), 4 * (y * SIDE + x + 1));
+            for k in 0..3 {
+                sum += u64::from(rgba[a + k].abs_diff(rgba[b + k]));
+            }
+            n += 1;
+        }
+    }
+    sum as f64 / n as f64
+}
+
+/// The format page `d` reads smoothest in. A stage's strip states do not say reliably how its pages are stored.
+pub fn detect(d: &[u8]) -> Result<Format> {
+    let mut best = (f64::MAX, Format::Yuv422);
+    for f in [
+        Format::Yuv422,
+        Format::Rgb565,
+        Format::Argb1555,
+        Format::Argb4444,
+    ] {
+        let r = roughness(&page(d, f)?);
+        if r < best.0 {
+            best = (r, f);
+        }
+    }
+    Ok(best.1)
+}
+
 /// The page `d` as YUV 4:2:2, RGBA, row by row from the top.
 pub fn yuv422_page(d: &[u8]) -> Result<Vec<u8>> {
     ensure!(d.len() >= PAGE, "a texture page of {} bytes", d.len());

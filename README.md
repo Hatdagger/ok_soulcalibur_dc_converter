@@ -14,7 +14,8 @@ content. Keep your disc image and the extracted files private.
 | Fighter models: skeleton, bind pose, skin weights, strips, UVs | done: 19 fighters, 45 costumes |
 | Textures (256×256 twiddled pages: YUV 4:2:2, ARGB 4444, ARGB 1555, RGB 565 picked per strip state) | done, with transparency |
 | Weapons (`HUMAN.DAT` slots 5, 6, 8) | done: 51 weapon models |
-| Motions (`HUMAN.DAT` slot 4 packages), stages, moves | not started |
+| Stages (`STAGE.DAT`: placed pieces, sky, ring; page formats read from the pages) | done: 23 stages; 4-bit paletted textures and animated water (part 0) not yet |
+| Motions (`HUMAN.DAT` slot 4 packages), moves | not started |
 
 Fighter names come from looking at the models; the game's own roster table is not decoded yet.
 

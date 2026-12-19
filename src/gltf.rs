@@ -1,11 +1,13 @@
 //! A costume as a binary glTF (`.glb`): its skeleton in the bind pose, the skinned mesh with one primitive per
-//! texture state, and its texture pages as PNG.
+//! texture state, and its texture pages as PNG; a stage as its placed pieces.
 
 use crate::fighters::Costume;
 use crate::model::{Mat, inverse_rigid};
+use crate::stage::{self, Stage};
 use crate::texture::{self, Format, SIDE};
 use anyhow::Result;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 struct Bin {
     data: Vec<u8>,
@@ -105,45 +107,12 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
         .flat_map(|f| f.to_le_bytes())
         .collect();
     let ibm = bin.accessor(&ibm, None, 5126, m.bones.len(), "MAT4");
-    // one image per page and format the strips read
-    let mut images = Vec::new();
-    let mut textures = Vec::new();
-    let mut made: Vec<(usize, Format)> = Vec::new();
-    let mut materials = Vec::new();
+    let mut mats = Materials::default();
     let mut prims = Vec::new();
     for (page, state, idx) in &mesh.primitives {
         let bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
         let ind = bin.accessor(&bytes, Some(34963), 5125, idx.len(), "SCALAR");
-        let key = format!("state {state:#04x}");
-        let format = Format::of_state(*state);
-        let mat = match materials
-            .iter()
-            .position(|x: &Value| x["name"] == key.as_str())
-        {
-            Some(i) => i,
-            None => {
-                let mut mat = json!({"name": key, "doubleSided": false,
-                    "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.8}});
-                if let Some(raw) = c.pages.get(*page) {
-                    let tex = match made.iter().position(|m| *m == (*page, format)) {
-                        Some(t) => t,
-                        None => {
-                            let view = bin.view(&png(&texture::page(raw, format)?)?, None);
-                            images.push(json!({"bufferView": view, "mimeType": "image/png"}));
-                            textures.push(json!({"source": images.len() - 1, "sampler": 0}));
-                            made.push((*page, format));
-                            made.len() - 1
-                        }
-                    };
-                    mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": tex});
-                }
-                if format.has_alpha() {
-                    mat["alphaMode"] = json!(if state & 0x40 != 0 { "BLEND" } else { "MASK" });
-                }
-                materials.push(mat);
-                materials.len() - 1
-            }
-        };
+        let mat = mats.get(&mut bin, &c.pages, *page, *state, None)?;
         prims.push(
             json!({"attributes": {"POSITION": pos, "NORMAL": nrm, "TEXCOORD_0": uv, "JOINTS_0": jnt,
             "WEIGHTS_0": wgt}, "indices": ind, "material": mat}),
@@ -178,15 +147,76 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
         "nodes": nodes,
         "meshes": [{"name": name, "primitives": prims}],
         "skins": [{"joints": (first..first + m.bones.len()).collect::<Vec<_>>(), "inverseBindMatrices": ibm}],
-        "materials": materials,
-        "textures": textures,
-        "images": images,
+        "materials": mats.materials,
+        "textures": mats.textures,
+        "images": mats.images,
         "samplers": [{"magFilter": 9729, "minFilter": 9729, "wrapS": 10497, "wrapT": 10497}],
         "buffers": [{"byteLength": bin.data.len()}],
         "bufferViews": bin.views,
         "accessors": bin.accessors,
     });
-    let mut js = serde_json::to_vec(&doc)?;
+    container(&doc, bin)
+}
+
+/// One material per strip state, one image per page and format the strips read.
+#[derive(Default)]
+struct Materials {
+    images: Vec<Value>,
+    textures: Vec<Value>,
+    made: Vec<(usize, Format)>,
+    materials: Vec<Value>,
+}
+
+impl Materials {
+    /// The material for `state` drawing from `page`, read as `format` (by default the one the state selects).
+    fn get(
+        &mut self,
+        bin: &mut Bin,
+        pages: &[Vec<u8>],
+        page: usize,
+        state: u8,
+        format: Option<Format>,
+    ) -> Result<usize> {
+        let key = format!("state {state:#04x}");
+        if let Some(i) = self
+            .materials
+            .iter()
+            .position(|x| x["name"] == key.as_str())
+        {
+            return Ok(i);
+        }
+        let format = format.unwrap_or(Format::of_state(state));
+        let mut mat = json!({"name": key, "doubleSided": false,
+            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.8}});
+        if let Some(raw) = pages.get(page) {
+            let tex = match self.made.iter().position(|m| *m == (page, format)) {
+                Some(t) => t,
+                None => {
+                    let view = bin.view(&png(&texture::page(raw, format)?)?, None);
+                    self.images
+                        .push(json!({"bufferView": view, "mimeType": "image/png"}));
+                    self.textures
+                        .push(json!({"source": self.images.len() - 1, "sampler": 0}));
+                    self.made.push((page, format));
+                    self.made.len() - 1
+                }
+            };
+            mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": tex});
+        }
+        if format.has_alpha() {
+            mat["alphaMode"] = json!(if state & 0x40 != 0 { "BLEND" } else { "MASK" });
+        }
+        self.materials.push(mat);
+        Ok(self.materials.len() - 1)
+    }
+}
+
+/// The `.glb` container: `doc` and `bin`'s buffer.
+fn container(doc: &Value, mut bin: Bin) -> Result<Vec<u8>> {
+    while !bin.data.len().is_multiple_of(4) {
+        bin.data.push(0);
+    }
+    let mut js = serde_json::to_vec(doc)?;
     while !js.len().is_multiple_of(4) {
         js.push(b' ');
     }
@@ -201,4 +231,90 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
     out.extend_from_slice(b"BIN\0");
     out.extend_from_slice(&bin.data);
     Ok(out)
+}
+
+/// The stage as a `.glb`: one node per piece, standing where the piece stands, its nodes named `name`.
+pub fn stage_glb(s: &Stage, name: &str) -> Result<Vec<u8>> {
+    let mut bin = Bin {
+        data: Vec::new(),
+        views: Vec::new(),
+        accessors: Vec::new(),
+    };
+    let mut mats = Materials::default();
+    // a stage's strip states do not say reliably how its pages are stored: read each page as it reads smoothest
+    let formats = s
+        .pages
+        .iter()
+        .map(|p| texture::detect(p))
+        .collect::<Result<Vec<_>>>()?;
+    let mut meshes = Vec::new();
+    let mut nodes = Vec::new();
+    for (i, piece) in s.pieces.iter().enumerate() {
+        // one vertex per distinct (vertex, normal, uv) corner
+        let mut seen: HashMap<(u16, u16, u32, u32), u32> = HashMap::new();
+        let (mut pos, mut nrm, mut uv) = (Vec::new(), Vec::new(), Vec::new());
+        let mut groups = Vec::new();
+        for g in &piece.groups {
+            let mut idx = Vec::new();
+            for t in &g.triangles {
+                for c in t {
+                    let key = (c.vertex, c.normal, c.uv[0].to_bits(), c.uv[1].to_bits());
+                    let n = *seen.entry(key).or_insert_with(|| {
+                        pos.push(piece.positions[c.vertex as usize]);
+                        nrm.push(
+                            piece
+                                .normals
+                                .get(c.normal as usize)
+                                .copied()
+                                .unwrap_or([0.0, 1.0, 0.0]),
+                        );
+                        uv.push(c.uv);
+                        (pos.len() - 1) as u32
+                    });
+                    idx.push(n);
+                }
+            }
+            if !idx.is_empty() {
+                groups.push((g.state, idx));
+            }
+        }
+        if groups.is_empty() {
+            continue;
+        }
+        let p = bin.floats(&pos, "VEC3", true);
+        let n = bin.floats(&nrm, "VEC3", false);
+        let t = bin.floats(&uv, "VEC2", false);
+        let mut prims = Vec::new();
+        for (state, idx) in groups {
+            let bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
+            let ind = bin.accessor(&bytes, Some(34963), 5125, idx.len(), "SCALAR");
+            let page = stage::page_of(state);
+            let format = formats.get(page).copied();
+            let mat = mats.get(&mut bin, &s.pages, page, state, format)?;
+            prims.push(
+                json!({"attributes": {"POSITION": p, "NORMAL": n, "TEXCOORD_0": t},
+                "indices": ind, "material": mat}),
+            );
+        }
+        meshes.push(json!({"name": format!("{name}_piece{i:02}"), "primitives": prims}));
+        nodes.push(
+            json!({"name": format!("{name}_piece{i:02}"), "mesh": meshes.len() - 1,
+            "translation": piece.offset.to_vec()}),
+        );
+    }
+    let doc = json!({
+        "asset": {"version": "2.0", "generator": "ok_soulcalibur_dc_converter"},
+        "scene": 0,
+        "scenes": [{"name": name, "nodes": (0..nodes.len()).collect::<Vec<_>>()}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": mats.materials,
+        "textures": mats.textures,
+        "images": mats.images,
+        "samplers": [{"magFilter": 9729, "minFilter": 9729, "wrapS": 10497, "wrapT": 10497}],
+        "buffers": [{"byteLength": bin.data.len()}],
+        "bufferViews": bin.views,
+        "accessors": bin.accessors,
+    });
+    container(&doc, bin)
 }

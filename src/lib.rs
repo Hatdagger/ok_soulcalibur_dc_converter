@@ -7,4 +7,5 @@ pub mod gltf;
 pub mod model;
 pub mod nlz;
 pub mod olnk;
+pub mod stage;
 pub mod texture;

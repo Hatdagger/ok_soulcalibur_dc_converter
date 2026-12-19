@@ -1,35 +1,66 @@
 //! `okconv-scdc INPUT OUT`: writes each fighter costume of your own Soulcalibur (Dreamcast, USA) disc as a `.glb`
-//! with a `catalog.json`. INPUT is the disc image (`.cdi`, `.gdi`, `.chd` …), a folder holding the disc's files,
+//! with its weapons and each stage, and a `catalog.json`. INPUT is the disc image (`.cdi`, `.gdi`, `.chd` …), a folder holding the disc's files,
 //! or `HUMAN.DAT` itself.
 
 use anyhow::{Context, Result, bail};
 use ok_converter_common::disc::{Disc, Iso};
-use ok_soulcalibur_dc_converter::{fighters, gltf};
+use ok_soulcalibur_dc_converter::{fighters, gltf, stage};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// `HUMAN.DAT` from the input.
-fn human(input: &Path) -> Result<Vec<u8>> {
-    if input.is_dir() {
-        let p = input.join("HUMAN.DAT");
-        return std::fs::read(&p).with_context(|| format!("cannot read {}", p.display()));
+/// Where the disc's files come from.
+enum Source {
+    Folder(PathBuf),
+    Disc(Iso),
+}
+
+impl Source {
+    fn open(input: &Path) -> Result<Source> {
+        if input.is_dir() {
+            return Ok(Source::Folder(input.to_path_buf()));
+        }
+        if input
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("DAT"))
+        {
+            return Ok(Source::Folder(
+                input.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            ));
+        }
+        let disc = Disc::open_path(input)?;
+        eprintln!("{}", disc.summary());
+        let iso = Iso::open(disc.data()?)?;
+        if iso
+            .find("1ST_READ.BIN")
+            .and(iso.find("HUMAN.DAT"))
+            .is_none()
+        {
+            bail!(
+                "{} is not a Soulcalibur disc: no 1ST_READ.BIN and HUMAN.DAT",
+                input.display()
+            )
+        }
+        Ok(Source::Disc(iso))
     }
-    if input
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("HUMAN.DAT"))
-    {
-        return std::fs::read(input).with_context(|| format!("cannot read {}", input.display()));
+
+    /// The disc's file `name`; `None` when a folder lacks it.
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        match self {
+            Source::Folder(dir) => {
+                let p = dir.join(name);
+                if !p.exists() {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    std::fs::read(&p).with_context(|| format!("cannot read {}", p.display()))?,
+                ))
+            }
+            Source::Disc(iso) => match iso.find(name) {
+                Some((lba, size)) => Ok(Some(iso.read_file(lba, size)?)),
+                None => Ok(None),
+            },
+        }
     }
-    let disc = Disc::open_path(input)?;
-    eprintln!("{}", disc.summary());
-    let mut iso = Iso::open(disc.data()?)?;
-    let Some((lba, size)) = iso.find("1ST_READ.BIN").and(iso.find("HUMAN.DAT")) else {
-        bail!(
-            "{} is not a Soulcalibur disc: no 1ST_READ.BIN and HUMAN.DAT",
-            input.display()
-        )
-    };
-    iso.read_file(lba, size)
 }
 
 fn main() -> Result<()> {
@@ -38,7 +69,8 @@ fn main() -> Result<()> {
         bail!("usage: okconv-scdc DISC-IMAGE|FOLDER|HUMAN.DAT OUT-FOLDER");
     };
     let out = PathBuf::from(out);
-    let data = human(Path::new(input))?;
+    let mut src = Source::open(Path::new(input))?;
+    let data = src.read("HUMAN.DAT")?.context("no HUMAN.DAT")?;
     let all = fighters::costumes(&data, &mut |f, s, e| {
         eprintln!("fighter {f} costume {s}: {e:#}")
     })?;
@@ -77,14 +109,31 @@ fn main() -> Result<()> {
             entry["weapons"] = json!(items);
         }
     }
+    let mut stage_list = Vec::new();
+    if let Some(d) = src.read("STAGE.DAT")? {
+        let dir = out.join("stages");
+        std::fs::create_dir_all(&dir)?;
+        for s in stage::stages(&d, &mut |i, e| eprintln!("stage {i}: {e:#}"))? {
+            let name = format!("s{:02}", s.index);
+            let file = format!("stages/{name}.glb");
+            std::fs::write(out.join(&file), gltf::stage_glb(&s, &name)?)?;
+            stage_list.push(
+                json!({"stage": s.index, "file": file, "pieces": s.pieces.len(),
+                "pages": s.pages.len()}),
+            );
+        }
+    } else {
+        eprintln!("no STAGE.DAT: stages skipped");
+    }
     std::fs::write(
         out.join("catalog.json"),
-        serde_json::to_vec_pretty(&json!({"fighters": catalog}))?,
+        serde_json::to_vec_pretty(&json!({"fighters": catalog, "stages": stage_list}))?,
     )?;
     let n: usize = all.iter().map(Vec::len).sum();
     let w: usize = weapons.iter().map(Vec::len).sum();
     eprintln!(
-        "wrote {n} costumes and {w} weapons of {} fighter slots to {}",
+        "wrote {n} costumes, {w} weapons and {} stages of {} fighter slots to {}",
+        stage_list.len(),
         all.len(),
         out.display()
     );

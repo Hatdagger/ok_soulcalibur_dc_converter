@@ -25,7 +25,7 @@ use std::collections::HashMap;
 /// The model's scale: game units per metre (a fighter is about 1.8 m tall).
 pub const UNITS: f32 = 16000.0;
 
-fn u16_at(d: &[u8], o: usize) -> Result<u16> {
+pub(crate) fn u16_at(d: &[u8], o: usize) -> Result<u16> {
     let b = d
         .get(o..o + 2)
         .with_context(|| format!("model read past its end at {o:#x}"))?;
@@ -34,13 +34,13 @@ fn u16_at(d: &[u8], o: usize) -> Result<u16> {
 fn i16_at(d: &[u8], o: usize) -> Result<i16> {
     u16_at(d, o).map(|v| v as i16)
 }
-fn u32_at(d: &[u8], o: usize) -> Result<u32> {
+pub(crate) fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     let b = d
         .get(o..o + 4)
         .with_context(|| format!("model read past its end at {o:#x}"))?;
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
-fn f32_at(d: &[u8], o: usize) -> Result<f32> {
+pub(crate) fn f32_at(d: &[u8], o: usize) -> Result<f32> {
     u32_at(d, o).map(f32::from_bits)
 }
 
@@ -274,14 +274,17 @@ pub fn parse(d: &[u8]) -> Result<Model> {
 }
 
 /// The strip table from `at` to `end`.
-fn strips(d: &[u8], at: usize, end: usize, nvert: usize) -> Result<Vec<Group>> {
+pub(crate) fn strips(d: &[u8], at: usize, end: usize, nvert: usize) -> Result<Vec<Group>> {
     let mut groups: Vec<Group> = Vec::new();
     let mut o = at;
     let mut state: Option<u8> = None;
     while o + 4 <= end {
         let head = d.get(o..o + 4).context("strip table")?;
         if head == [0, 0, 0, 0] {
-            // a group ends; the next strip's first byte starts a new state
+            // a group ends; the next strip's first byte starts a new state; two zero words end the table
+            if d.get(o + 4..o + 8) == Some(&[0, 0, 0, 0]) {
+                break;
+            }
             state = None;
             o += 4;
             continue;
