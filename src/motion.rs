@@ -37,7 +37,26 @@ pub struct Frame {
     /// Where a keyframed motion puts the hands and feet: the limbs' rotations are solved from it for a skeleton
     /// ([`crate::reach::solve`]); until then they are zero.
     pub reach: Option<Reach>,
+    /// Where the motion holds its weapon pieces this frame: item `k` places weapon bone `k`. Pieces with no item
+    /// rest where the fighter wears them ([`crate::fighters::mounts`]).
+    pub items: Vec<Item>,
 }
+
+/// A weapon piece the motion places: a rotation (as a motion bone's, [`crate::model::motion_rotation`]) and a place
+/// relative to a slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Item {
+    /// the slot it hangs from: 0 the fighter's origin, 1 the root's place, `2 + b` body bone `b` (8: the right
+    /// hand, 12 the left, 13 the hips, 3 the chest), `20 + k` weapon bone `k`; `None` its own parent bone in the
+    /// weapon (pieces after the second, such as the links of Ivy's whip)
+    pub slot: Option<u8>,
+    /// game units
+    pub position: [f32; 3],
+    pub rotation: [i16; 3],
+}
+
+/// Body slots in the frame matrices the game builds (root, root place, 18 bones); weapon pieces follow.
+pub const SLOTS: u8 = 20;
 
 /// The hands' and feet's places and rotations in a keyframed motion's frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +272,7 @@ pub fn reach_frame(ch: &[i32]) -> Result<Frame> {
         root: root(ch),
         rotations,
         reach: Some(reach),
+        items: Vec::new(),
     })
 }
 
@@ -274,7 +294,26 @@ pub fn frame(ch: &[i32]) -> Result<Frame> {
         root: root(ch),
         rotations,
         reach: None,
+        items: Vec::new(),
     })
+}
+
+/// A motion's weapon items: their count is the byte at `+6`, the first two items' slots the bytes at `+12` and
+/// `+13`; each item is the frame's last channels, six an item: place `x, y, z` (1/1000 game units), then rotation
+/// `x, y, z`.
+fn items(m: &[u8], ch: &[i32]) -> Vec<Item> {
+    let n = usize::from(m[6]);
+    let first = ch.len().saturating_sub(6 * n);
+    (0..n)
+        .filter_map(|k| {
+            let c = ch.get(first + 6 * k..first + 6 * k + 6)?;
+            Some(Item {
+                slot: if k < 2 { Some(m[12 + k]) } else { None },
+                position: [c[0], c[1], c[2]].map(|v| v as f32 / 1000.0),
+                rotation: [c[3] as i16, c[4] as i16, c[5] as i16],
+            })
+        })
+        .collect()
 }
 
 /// A motion's frames.
@@ -284,14 +323,24 @@ pub fn motion(m: &[u8], index: usize) -> Result<Motion> {
         let channels = keyed(m).with_context(|| format!("motion {index}"))?;
         let frames = channels
             .iter()
-            .map(|c| reach_frame(c))
+            .map(|c| {
+                reach_frame(c).map(|f| Frame {
+                    items: items(m, c),
+                    ..f
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         (channels, frames)
     } else {
         let channels = unpack(m)?;
         let frames = channels
             .iter()
-            .map(|c| frame(c))
+            .map(|c| {
+                frame(c).map(|f| Frame {
+                    items: items(m, c),
+                    ..f
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         (channels, frames)
     };
@@ -335,6 +384,21 @@ pub fn motions(part: &[u8], bad: &mut dyn FnMut(usize, anyhow::Error)) -> Result
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn items_are_the_last_channels() {
+        // header: 2 items, slots 8 and 13
+        let mut m = vec![0u8; 14];
+        m[6] = 2;
+        m[12] = 8;
+        m[13] = 13;
+        let ch: Vec<i32> = (0..62).collect();
+        let it = items(&m, &ch);
+        assert_eq!(it.len(), 2);
+        assert_eq!((it[0].slot, it[1].slot), (Some(8), Some(13)));
+        assert_eq!(it[0].position, [0.05, 0.051, 0.052]);
+        assert_eq!(it[1].rotation, [59, 60, 61]);
+    }
 
     #[test]
     fn bits_are_lsb_first_and_signed() {

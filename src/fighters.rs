@@ -246,6 +246,90 @@ pub fn alternates(program: &[u8]) -> Result<Vec<bool>> {
         .collect())
 }
 
+/// Where the game program (`1ST_READ.BIN`) is loaded.
+const PROGRAM_BASE: u32 = 0x8c01_0000;
+
+/// Where a weapon piece rests on its fighter when the motion playing does not place it (see
+/// [`crate::motion::Item`]): a body slot ([`crate::motion::Item::slot`]), then a rotation and a place relative to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mount {
+    /// `None`: the fighter has no such piece
+    pub slot: Option<u8>,
+    pub rotation: [i16; 3],
+    /// game units
+    pub position: [f32; 3],
+}
+
+/// Each fighter group's resting places for its weapon's first two pieces (weapon bones 0 and 1), from the game
+/// program: a table of one pointer per character record (record `group + 1`) to two slot bytes (`0xFF`: none), and
+/// beside those slot bytes, one 24-byte record per character record of two pieces' `s16` rotation `x, y, z` and
+/// place `x, y, z` (1/1000 game units). This is where sheaths, holsters and shields are worn while a hand holds
+/// the blade.
+pub fn mounts(program: &[u8]) -> Result<Vec<[Mount; 2]>> {
+    let (slots, records) = mount_tables(program)?;
+    let i16_at = |o: usize| i16::from_le_bytes([program[o], program[o + 1]]);
+    (1..RECORDS)
+        .map(|k| {
+            let at = slots[k];
+            let rec = records + 24 * k;
+            ensure!(
+                rec + 24 <= program.len(),
+                "a weapon mount record past the program's end"
+            );
+            Ok([0, 1].map(|piece| {
+                let r = rec + 12 * piece;
+                let slot = program[at + piece];
+                Mount {
+                    slot: (slot != 0xFF).then_some(slot),
+                    rotation: [i16_at(r), i16_at(r + 2), i16_at(r + 4)],
+                    position: [i16_at(r + 6), i16_at(r + 8), i16_at(r + 10)]
+                        .map(|v| f32::from(v) / 1000.0),
+                }
+            }))
+        })
+        .collect()
+}
+
+/// The weapon mount tables in the game program, found by their shape: a null pointer (record 0, no one), then
+/// `RECORDS - 1` pointers to slot pairs within 16 bytes, each byte a body slot below 22 or `0xFF`. Returns each record's slot pair offset and where
+/// record 0 of the 24-byte table lies (8 bytes before the pairs: record 1 follows them).
+fn mount_tables(program: &[u8]) -> Result<(Vec<usize>, usize)> {
+    let u32_at = |o: usize| {
+        program
+            .get(o..o + 4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let slot_ok = |b: u8| b < 22 || b == 0xFF;
+    (0..program.len().saturating_sub(4 * RECORDS))
+        .step_by(4)
+        .find_map(|o| {
+            if u32_at(o) != 0 {
+                return None;
+            }
+            let ptrs: Vec<u32> = (1..RECORDS).map(|k| u32_at(o + 4 * k)).collect();
+            let lo = *ptrs.iter().min()?;
+            let hi = *ptrs.iter().max()?;
+            if lo < PROGRAM_BASE || hi - lo >= 16 || ptrs.iter().any(|p| p % 2 != 0) {
+                return None;
+            }
+            let base = (lo - PROGRAM_BASE) as usize;
+            if base < 8 || base + 16 + 24 * RECORDS > program.len() {
+                return None;
+            }
+            let offs: Vec<usize> = std::iter::once(base)
+                .chain(ptrs.iter().map(|&p| (p - PROGRAM_BASE) as usize))
+                .collect();
+            if !offs
+                .iter()
+                .all(|&a| slot_ok(program[a]) && slot_ok(program[a + 1]))
+            {
+                return None;
+            }
+            Some((offs, base - 8))
+        })
+        .context("no weapon mount table in the game program")
+}
+
 /// Which fighter groups borrow another fighter's moves, from the character table in the game program: byte 8 of
 /// the group's record is the record whose moves it fights with, `0xFF` when the game picks one for each round
 /// (Edge Master and Inferno, who have no motion slot of their own). See [`lenders`] for whom they pick.
