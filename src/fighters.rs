@@ -155,3 +155,58 @@ pub fn motions(
     let part = parts.first().context("an empty motion package")?;
     crate::motion::motions(part, bad)
 }
+
+/// Where the shared motion bank's numbers start: an action's motion `SHARED + k` is the bank's motion `k`, not the
+/// fighter's own.
+pub const SHARED: usize = 4096;
+
+/// The shared motion bank in `CINIT.DAT` (`cinit`; entry 0, part 0, the same table as a fighter's own motions), each
+/// numbered `SHARED + k`. Every fighter's special throws (`mot_WAZA01_R`, `mot_INFE01_FThrow`, …) come from it, and
+/// so do most of Ivy's moves, her standing A, B and K among them (from `SHARED + 512` on). A motion that does not
+/// read is reported in `bad`.
+pub fn shared_motions(
+    cinit: &[u8],
+    bad: &mut dyn FnMut(usize, anyhow::Error),
+) -> Result<Vec<crate::motion::Motion>> {
+    let entries = olnk::entries(cinit).context("CINIT.DAT")?;
+    let pkg = entries.first().context("CINIT.DAT is empty")?;
+    let parts = olnk::parts(pkg)?;
+    let part = parts.first().context("CINIT.DAT has no motion part")?;
+    let mut out = crate::motion::motions(part, &mut |k, e| bad(SHARED + k, e))?;
+    for m in &mut out {
+        m.index += SHARED;
+    }
+    Ok(out)
+}
+
+/// Fighter `f`'s own motions, then those of the shared bank (`cinit`: `CINIT.DAT`, when there is one) that its action
+/// tables use.
+pub fn motions_with_shared(
+    d: &[u8],
+    cinit: Option<&[u8]>,
+    f: usize,
+    bad: &mut dyn FnMut(usize, anyhow::Error),
+) -> Result<Vec<crate::motion::Motion>> {
+    let mut out = motions(d, f, bad)?;
+    let Some(cinit) = cinit else {
+        return Ok(out);
+    };
+    let (own, common) = crate::moves::tables(d, f)?;
+    let used: std::collections::BTreeSet<usize> = own
+        .actions
+        .iter()
+        .chain(&common.actions)
+        .map(|a| a.motion)
+        .filter(|&m| m >= SHARED)
+        .collect();
+    out.extend(
+        shared_motions(cinit, &mut |k, e| {
+            if used.contains(&k) {
+                bad(k, e)
+            }
+        })?
+        .into_iter()
+        .filter(|m| used.contains(&m.index)),
+    );
+    Ok(out)
+}

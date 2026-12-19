@@ -16,7 +16,8 @@ content. Keep your disc image and the extracted files private.
 | Weapons (`HUMAN.DAT` slots 5, 6, 8) | done: 51 weapon models |
 | Stages (`STAGE.DAT`: placed pieces, sky, ring; page formats read from the pages) | done: 23 stages; 4-bit paletted textures and animated water (part 0) not yet |
 | Motions (`HUMAN.DAT` slot 4, part 0): delta-packed channels, root position, 18 bone rotations | done: about 6,200 motions as glTF animations (`motions/fNN_motions.glb`); a second packing (about 55 per fighter) and 6 extra channels not read yet |
-| Moves (`HUMAN.DAT` slot 4, parts 2 and 3: actions and their names, command lists, hit records) | started: `moves/fNN.json` gives each fighter's stance, walks, guard, a hit reaction, a down pose and the neutral A / B / K (and two-button) strikes with damage, live frames, height and hitting bone; transition conditions, the other tables and the shared motions (numbers 4096 and up) not read yet |
+| Shared motions (`CINIT.DAT` entry 0, part 0: 620 motions in the same packing, numbered 4096 and up in the action tables) | done: each fighter's `motions/fNN_motions.glb` also holds the shared motions its tables use (special throws, many reactions, and most of Ivy's moves, her standing A / B / K among them) |
+| Moves (`HUMAN.DAT` slot 4, parts 2 and 3: actions and their names, command lists, hit records) | started: `moves/fNN.json` gives each fighter's stance, walks, guard, a hit reaction, a down pose and the neutral A / B / K (and two-button) strikes with damage, live frames, height and hitting bone; transition conditions and the other tables not read yet |
 
 Fighter names come from looking at the models; the order matches the voice-test list in `1ST_READ.BIN` (Mitsurugi, Mina, Taki, Maxi, Voldo, …). The game's own roster table is not decoded yet.
 
@@ -26,7 +27,7 @@ Fighter names come from looking at the models; the order matches the voice-test 
 cargo run --release -- "Soul Calibur (U).cdi" out
 ```
 
-INPUT can also be a folder of the disc's files or `HUMAN.DAT` itself. The output has `fighters/fNN_cK.glb`
+INPUT can also be a folder of the disc's files or `HUMAN.DAT` itself (with `CINIT.DAT` beside it for the shared motions). The output has `fighters/fNN_cK.glb`
 (fighter group NN, costume K) and `catalog.json`. Open the `.glb` files in any glTF viewer.
 
 Reading `.cdi` and `.gdi` images needs ok_converter_common with Dreamcast support. Until that is merged

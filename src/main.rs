@@ -71,6 +71,11 @@ fn main() -> Result<()> {
     let out = PathBuf::from(out);
     let mut src = Source::open(Path::new(input))?;
     let data = src.read("HUMAN.DAT")?.context("no HUMAN.DAT")?;
+    // the shared motion bank (most of Ivy's moves); without it those motions are left out
+    let cinit = src.read("CINIT.DAT")?;
+    if cinit.is_none() {
+        eprintln!("no CINIT.DAT: the shared motions are left out");
+    }
     let all = fighters::costumes(&data, &mut |f, s, e| {
         eprintln!("fighter {f} costume {s}: {e:#}")
     })?;
@@ -101,7 +106,9 @@ fn main() -> Result<()> {
     for (f, costumes) in all.iter().enumerate() {
         let Some(c) = costumes.first() else { continue };
         let mut skipped = 0;
-        let list = match fighters::motions(&data, f, &mut |_, _| skipped += 1) {
+        let list = match fighters::motions_with_shared(&data, cinit.as_deref(), f, &mut |_, _| {
+            skipped += 1
+        }) {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("fighter {f} motions: {e:#}");
