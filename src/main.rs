@@ -94,6 +94,31 @@ fn main() -> Result<()> {
         let name = fighters::NAMES.get(f).copied().unwrap_or("");
         catalog.push(json!({"fighter": f, "name": name, "costumes": list}));
     }
+    // each fighter's motions, as animations on its first costume
+    let mdir = out.join("motions");
+    std::fs::create_dir_all(&mdir)?;
+    let mut nmot = 0;
+    for (f, costumes) in all.iter().enumerate() {
+        let Some(c) = costumes.first() else { continue };
+        let mut skipped = 0;
+        let list = match fighters::motions(&data, f, &mut |_, _| skipped += 1) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("fighter {f} motions: {e:#}");
+                continue;
+            }
+        };
+        if skipped > 0 {
+            eprintln!("fighter {f}: {skipped} motions use a packing not read yet");
+        }
+        nmot += list.len();
+        let name = format!("f{f:02}_motions");
+        let file = format!("motions/{name}.glb");
+        std::fs::write(out.join(&file), gltf::glb_with(c, &name, &list)?)?;
+        if let Some(entry) = catalog.get_mut(f) {
+            entry["motions"] = json!({"file": file, "count": list.len()});
+        }
+    }
     let weapons = fighters::weapons(&data, &mut |f, s, e| {
         eprintln!("fighter {f} weapon {s}: {e:#}")
     })?;
@@ -132,7 +157,7 @@ fn main() -> Result<()> {
     let n: usize = all.iter().map(Vec::len).sum();
     let w: usize = weapons.iter().map(Vec::len).sum();
     eprintln!(
-        "wrote {n} costumes, {w} weapons and {} stages of {} fighter slots to {}",
+        "wrote {n} costumes, {w} weapons, {nmot} motions and {} stages of {} fighter slots to {}",
         stage_list.len(),
         all.len(),
         out.display()

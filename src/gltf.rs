@@ -2,7 +2,8 @@
 //! texture state, and its texture pages as PNG; a stage as its placed pieces.
 
 use crate::fighters::Costume;
-use crate::model::{Mat, inverse_rigid};
+use crate::model::{self, Mat, inverse_rigid};
+use crate::motion::{self, Motion};
 use crate::stage::{self, Stage};
 use crate::texture::{self, Format, SIDE};
 use anyhow::Result;
@@ -45,8 +46,23 @@ impl Bin {
     }
 
     fn floats<const N: usize>(&mut self, v: &[[f32; N]], ty: &str, bounds: bool) -> usize {
+        self.floats_for(v, ty, bounds, Some(34962))
+    }
+
+    /// Floats for animation samplers (no vertex buffer target).
+    fn keys<const N: usize>(&mut self, v: &[[f32; N]], ty: &str, bounds: bool) -> usize {
+        self.floats_for(v, ty, bounds, None)
+    }
+
+    fn floats_for<const N: usize>(
+        &mut self,
+        v: &[[f32; N]],
+        ty: &str,
+        bounds: bool,
+        target: Option<u32>,
+    ) -> usize {
         let bytes: Vec<u8> = v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
-        let a = self.accessor(&bytes, Some(34962), 5126, v.len(), ty);
+        let a = self.accessor(&bytes, target, 5126, v.len(), ty);
         if bounds && !v.is_empty() {
             let mut lo = [f32::MAX; N];
             let mut hi = [f32::MIN; N];
@@ -82,6 +98,56 @@ fn png(rgba: &[u8]) -> Result<Vec<u8>> {
 
 /// The costume as a `.glb`, its nodes named `name`.
 pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
+    glb_with(c, name, &[])
+}
+
+/// A rotation (a row-vector matrix's upper 3×3) as a glTF quaternion `[x, y, z, w]`.
+pub fn quat(m: &Mat) -> [f32; 4] {
+    // the column-vector matrix glTF means is the transpose: r[i][j] = m[j][i]
+    let r = |i: usize, j: usize| m[j][i];
+    let t = r(0, 0) + r(1, 1) + r(2, 2);
+    let q = if t > 0.0 {
+        let s = (t + 1.0).sqrt() * 2.0;
+        [
+            (r(2, 1) - r(1, 2)) / s,
+            (r(0, 2) - r(2, 0)) / s,
+            (r(1, 0) - r(0, 1)) / s,
+            0.25 * s,
+        ]
+    } else if r(0, 0) > r(1, 1) && r(0, 0) > r(2, 2) {
+        let s = (1.0 + r(0, 0) - r(1, 1) - r(2, 2)).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (r(0, 1) + r(1, 0)) / s,
+            (r(0, 2) + r(2, 0)) / s,
+            (r(2, 1) - r(1, 2)) / s,
+        ]
+    } else if r(1, 1) > r(2, 2) {
+        let s = (1.0 + r(1, 1) - r(0, 0) - r(2, 2)).sqrt() * 2.0;
+        [
+            (r(0, 1) + r(1, 0)) / s,
+            0.25 * s,
+            (r(1, 2) + r(2, 1)) / s,
+            (r(0, 2) - r(2, 0)) / s,
+        ]
+    } else {
+        let s = (1.0 + r(2, 2) - r(0, 0) - r(1, 1)).sqrt() * 2.0;
+        [
+            (r(0, 2) + r(2, 0)) / s,
+            (r(1, 2) + r(2, 1)) / s,
+            0.25 * s,
+            (r(1, 0) - r(0, 1)) / s,
+        ]
+    };
+    let l = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+    q.map(|x| x / l)
+}
+
+/// Frames a second the motions play at.
+pub const FPS: f32 = 60.0;
+
+/// The costume as a `.glb` with `motions` as its animations (bones 0–17 rotate; both roots move).
+pub fn glb_with(c: &Costume, name: &str, motions: &[Motion]) -> Result<Vec<u8>> {
     let m = &c.model;
     let mesh = m.mesh();
     let mut bin = Bin {
@@ -121,7 +187,9 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
     let mut nodes = vec![json!({"name": name, "mesh": 0, "skin": 0})];
     let first = nodes.len();
     for (i, b) in m.bones.iter().enumerate() {
-        nodes.push(json!({"name": format!("bone{i:02}"), "matrix": flat(&b.local)}));
+        nodes.push(json!({"name": format!("bone{i:02}"),
+            "translation": [b.local[3][0], b.local[3][1], b.local[3][2]],
+            "rotation": quat(&b.local).to_vec()}));
     }
     let mut roots = vec![0];
     for (i, b) in m.bones.iter().enumerate() {
@@ -140,7 +208,43 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
     while !bin.data.len().is_multiple_of(4) {
         bin.data.push(0);
     }
-    let doc = json!({
+    let mut animations = Vec::new();
+    let driven = m.bones.len().min(motion::BONES);
+    let roots_moved: Vec<usize> = (0..m.bones.len())
+        .filter(|&i| m.bones[i].parent.is_none() && i < driven)
+        .collect();
+    for mo in motions {
+        let times: Vec<[f32; 1]> = (0..mo.frames.len()).map(|i| [i as f32 / FPS]).collect();
+        let t = bin.keys(&times, "SCALAR", true);
+        let mut samplers = Vec::new();
+        let mut channels = Vec::new();
+        for b in 0..driven {
+            let q: Vec<[f32; 4]> = mo
+                .frames
+                .iter()
+                .map(|f| {
+                    let [x, y, z] = f.rotations[b];
+                    quat(&model::rotation(x, y, z))
+                })
+                .collect();
+            let out = bin.keys(&q, "VEC4", false);
+            samplers.push(json!({"input": t, "output": out, "interpolation": "LINEAR"}));
+            channels.push(json!({"sampler": samplers.len() - 1,
+                "target": {"node": first + b, "path": "rotation"}}));
+        }
+        let p: Vec<[f32; 3]> = mo.frames.iter().map(|f| f.root).collect();
+        let out = bin.keys(&p, "VEC3", false);
+        samplers.push(json!({"input": t, "output": out, "interpolation": "LINEAR"}));
+        for &r in &roots_moved {
+            channels.push(json!({"sampler": samplers.len() - 1,
+                "target": {"node": first + r, "path": "translation"}}));
+        }
+        animations.push(
+            json!({"name": format!("motion{:03}", mo.index), "samplers": samplers,
+            "channels": channels}),
+        );
+    }
+    let mut doc = json!({
         "asset": {"version": "2.0", "generator": "ok_soulcalibur_dc_converter"},
         "scene": 0,
         "scenes": [{"nodes": roots}],
@@ -155,6 +259,9 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
         "bufferViews": bin.views,
         "accessors": bin.accessors,
     });
+    if !animations.is_empty() {
+        doc["animations"] = json!(animations);
+    }
     container(&doc, bin)
 }
 
@@ -317,4 +424,53 @@ pub fn stage_glb(s: &Stage, name: &str) -> Result<Vec<u8>> {
         "accessors": bin.accessors,
     });
     container(&doc, bin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v rotated by the quaternion q (column-vector convention).
+    fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+        let [x, y, z, w] = q;
+        let u = [x, y, z];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let t = cross(u, v).map(|c| 2.0 * c);
+        let c2 = cross(u, t);
+        [
+            v[0] + w * t[0] + c2[0],
+            v[1] + w * t[1] + c2[1],
+            v[2] + w * t[2] + c2[2],
+        ]
+    }
+
+    #[test]
+    fn quaternions_match_the_row_matrices() {
+        for (rx, ry, rz) in [
+            (0, 0, 0),
+            (16384, 0, 0),
+            (1234, -20000, 9000),
+            (-32768, 32767, -32768),
+            (25245, -1001, 14415),
+        ] {
+            let m = model::rotation(rx, ry, rz);
+            let q = quat(&m);
+            for v in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, -0.5, 0.8]] {
+                let want = model::apply([v[0], v[1], v[2], 0.0], &m);
+                let got = rotate(q, v);
+                for k in 0..3 {
+                    assert!(
+                        (want[k] - got[k]).abs() < 1e-4,
+                        "{rx},{ry},{rz}: {want:?} vs {got:?}"
+                    );
+                }
+            }
+        }
+    }
 }

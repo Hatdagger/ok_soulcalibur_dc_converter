@@ -5,6 +5,7 @@ pub mod fighters;
 #[cfg(feature = "cli")]
 pub mod gltf;
 pub mod model;
+pub mod motion;
 pub mod nlz;
 pub mod olnk;
 pub mod stage;

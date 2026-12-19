@@ -15,7 +15,8 @@ content. Keep your disc image and the extracted files private.
 | Textures (256×256 twiddled pages: YUV 4:2:2, ARGB 4444, ARGB 1555, RGB 565 picked per strip state) | done, with transparency |
 | Weapons (`HUMAN.DAT` slots 5, 6, 8) | done: 51 weapon models |
 | Stages (`STAGE.DAT`: placed pieces, sky, ring; page formats read from the pages) | done: 23 stages; 4-bit paletted textures and animated water (part 0) not yet |
-| Motions (`HUMAN.DAT` slot 4 packages), moves | not started |
+| Motions (`HUMAN.DAT` slot 4, part 0): delta-packed channels, root position, 18 bone rotations | done: about 6,200 motions as glTF animations (`motions/fNN_motions.glb`); a second packing (about 55 per fighter) and 6 extra channels not read yet |
+| Moves (command lists, hit data) | not started |
 
 Fighter names come from looking at the models; the game's own roster table is not decoded yet.
 

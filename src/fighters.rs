@@ -136,3 +136,22 @@ pub fn costumes(
     }
     Ok(out)
 }
+
+/// Motion slot.
+pub const MOTIONS: usize = 4;
+
+/// Fighter `f`'s motions in `HUMAN.DAT` (`d`), from slot 4's first part. A motion that does not read is reported
+/// in `bad`.
+pub fn motions(
+    d: &[u8],
+    f: usize,
+    bad: &mut dyn FnMut(usize, anyhow::Error),
+) -> Result<Vec<crate::motion::Motion>> {
+    let entries = olnk::entries(d).context("HUMAN.DAT")?;
+    let pkg = entries
+        .get(f * SLOTS + MOTIONS)
+        .with_context(|| format!("fighter {f} has no motion slot"))?;
+    let parts = olnk::parts(pkg)?;
+    let part = parts.first().context("an empty motion package")?;
+    crate::motion::motions(part, bad)
+}
