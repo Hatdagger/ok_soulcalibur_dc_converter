@@ -3,7 +3,7 @@
 
 use crate::fighters::Costume;
 use crate::model::{Mat, inverse_rigid};
-use crate::texture::SIDE;
+use crate::texture::{self, Format, SIDE};
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -105,19 +105,17 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
         .flat_map(|f| f.to_le_bytes())
         .collect();
     let ibm = bin.accessor(&ibm, None, 5126, m.bones.len(), "MAT4");
+    // one image per page and format the strips read
     let mut images = Vec::new();
     let mut textures = Vec::new();
-    for page in &c.pages {
-        let view = bin.view(&png(page)?, None);
-        images.push(json!({"bufferView": view, "mimeType": "image/png"}));
-        textures.push(json!({"source": images.len() - 1, "sampler": 0}));
-    }
+    let mut made: Vec<(usize, Format)> = Vec::new();
     let mut materials = Vec::new();
     let mut prims = Vec::new();
     for (page, state, idx) in &mesh.primitives {
         let bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
         let ind = bin.accessor(&bytes, Some(34963), 5125, idx.len(), "SCALAR");
         let key = format!("state {state:#04x}");
+        let format = Format::of_state(*state);
         let mat = match materials
             .iter()
             .position(|x: &Value| x["name"] == key.as_str())
@@ -126,8 +124,21 @@ pub fn glb(c: &Costume, name: &str) -> Result<Vec<u8>> {
             None => {
                 let mut mat = json!({"name": key, "doubleSided": false,
                     "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.8}});
-                if *page < textures.len() {
-                    mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": page});
+                if let Some(raw) = c.pages.get(*page) {
+                    let tex = match made.iter().position(|m| *m == (*page, format)) {
+                        Some(t) => t,
+                        None => {
+                            let view = bin.view(&png(&texture::page(raw, format)?)?, None);
+                            images.push(json!({"bufferView": view, "mimeType": "image/png"}));
+                            textures.push(json!({"source": images.len() - 1, "sampler": 0}));
+                            made.push((*page, format));
+                            made.len() - 1
+                        }
+                    };
+                    mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": tex});
+                }
+                if format.has_alpha() {
+                    mat["alphaMode"] = json!(if state & 0x40 != 0 { "BLEND" } else { "MASK" });
                 }
                 materials.push(mat);
                 materials.len() - 1

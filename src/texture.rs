@@ -1,6 +1,11 @@
-//! Fighter textures: 256×256 pages of YUV 4:2:2, twiddled (Morton order, as the PowerVR stores them).
-//! Each 2×2 block holds four 16-bit words in twiddled order; words 0 and 2 (and 1 and 3) are horizontal pairs that
-//! share their chroma: the first word's low byte is U, the second's V, and each high byte is its pixel's Y.
+//! Fighter textures: 256×256 pages of 16-bit texels, twiddled (Morton order, as the PowerVR stores them). A page
+//! is video memory shared by textures of different formats: the strip state says which one a triangle reads.
+//!
+//! - YUV 4:2:2 (opaque): each 2×2 block holds four words in twiddled order; words 0 and 2 (and 1 and 3) are
+//!   horizontal pairs that share their chroma: the first word's low byte is U, the second's V, and each high byte
+//!   is its pixel's Y.
+//! - ARGB 4444 (hair, fringes): 4 bits each of alpha, red, green, blue.
+//! - ARGB 1555 (cut out): 1 bit of alpha, 5 bits each of red, green, blue; RGB 565.
 
 use anyhow::{Result, ensure};
 
@@ -29,7 +34,74 @@ fn rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     ]
 }
 
-/// The page `d` as RGBA, row by row from the top.
+/// How a page's texels are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Format {
+    Yuv422,
+    Argb4444,
+    Argb1555,
+    Rgb565,
+}
+
+impl Format {
+    /// The format a strip state selects: bits 4–5 are the PowerVR pixel format (0 ARGB 1555, 1 RGB 565,
+    /// 2 ARGB 4444, 3 YUV 4:2:2); bit 6 marks blended strips.
+    pub fn of_state(state: u8) -> Format {
+        match (state >> 4) & 3 {
+            0 => Format::Argb1555,
+            1 => Format::Rgb565,
+            2 => Format::Argb4444,
+            _ => Format::Yuv422,
+        }
+    }
+
+    /// Whether its texels can be (partly) transparent.
+    pub fn has_alpha(self) -> bool {
+        matches!(self, Format::Argb4444 | Format::Argb1555)
+    }
+}
+
+/// The page `d` read as `format`, RGBA, row by row from the top.
+pub fn page(d: &[u8], format: Format) -> Result<Vec<u8>> {
+    match format {
+        Format::Yuv422 => yuv422_page(d),
+        Format::Argb4444 | Format::Argb1555 | Format::Rgb565 => {
+            ensure!(d.len() >= PAGE, "a texture page of {} bytes", d.len());
+            let mut out = vec![0u8; SIDE * SIDE * 4];
+            for i in 0..SIDE * SIDE {
+                let v = u16::from_le_bytes([d[2 * i], d[2 * i + 1]]);
+                let px = if format == Format::Argb4444 {
+                    let n = |s: u16| ((v >> s) & 15) as u8 * 17;
+                    [n(8), n(4), n(0), n(12)]
+                } else if format == Format::Rgb565 {
+                    let (r, g, b) = (
+                        ((v >> 11) & 31) as u8,
+                        ((v >> 5) & 63) as u8,
+                        (v & 31) as u8,
+                    );
+                    [
+                        (r << 3) | (r >> 2),
+                        (g << 2) | (g >> 4),
+                        (b << 3) | (b >> 2),
+                        255,
+                    ]
+                } else {
+                    let n = |s: u16| {
+                        let c = ((v >> s) & 31) as u8;
+                        (c << 3) | (c >> 2)
+                    };
+                    [n(10), n(5), n(0), if v & 0x8000 != 0 { 255 } else { 0 }]
+                };
+                let (x, y) = untwiddle(i);
+                let o = 4 * (y * SIDE + x);
+                out[o..o + 4].copy_from_slice(&px);
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// The page `d` as YUV 4:2:2, RGBA, row by row from the top.
 pub fn yuv422_page(d: &[u8]) -> Result<Vec<u8>> {
     ensure!(d.len() >= PAGE, "a texture page of {} bytes", d.len());
     let mut out = vec![255u8; SIDE * SIDE * 4];
@@ -51,6 +123,22 @@ pub fn yuv422_page(d: &[u8]) -> Result<Vec<u8>> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn rgb_formats() {
+        let mut d = vec![0u8; PAGE];
+        d[..2].copy_from_slice(&0x8F21u16.to_le_bytes());
+        let p = page(&d, Format::Argb4444).unwrap();
+        assert_eq!(&p[..4], [0xFF, 0x22, 0x11, 0x88]);
+        let p = page(&d, Format::Argb1555).unwrap();
+        // 1 00011 11001 00001
+        assert_eq!(&p[..4], [0x18, 0xCE, 0x08, 255]);
+        assert_eq!(Format::of_state(0x33), Format::Yuv422);
+        assert_eq!(Format::of_state(0x63), Format::Argb4444);
+        assert_eq!(Format::of_state(0x23), Format::Argb4444);
+        assert_eq!(Format::of_state(0x41), Format::Argb1555);
+        assert_eq!(Format::of_state(0x12), Format::Rgb565);
+    }
 
     #[test]
     fn twiddle_order() {

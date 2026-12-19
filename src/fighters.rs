@@ -38,7 +38,7 @@ pub const COSTUMES: usize = 4;
 /// The largest decompressed model accepted.
 const MODEL_LIMIT: usize = 4 << 20;
 
-/// A costume: its model and texture pages (RGBA, 256×256).
+/// A costume: its model and texture pages (raw 256×256 16-bit video memory; see [`texture::page`]).
 pub struct Costume {
     pub fighter: usize,
     pub slot: usize,
@@ -58,10 +58,14 @@ pub fn costume(pkg: &[u8], fighter: usize, slot: usize) -> Result<Costume> {
     let (packed, pages) = first.split_first().context("an empty costume")?;
     let (data, _) = nlz::decompress(packed, MODEL_LIMIT).context("the model's compressed data")?;
     let model = model::parse(&data).context("the model")?;
-    let pages = pages
-        .iter()
-        .map(|p| texture::yuv422_page(p))
-        .collect::<Result<Vec<_>>>()?;
+    for (k, p) in pages.iter().enumerate() {
+        ensure!(
+            p.len() >= texture::PAGE,
+            "texture page {k} has {} bytes",
+            p.len()
+        );
+    }
+    let pages = pages.iter().map(|p| p.to_vec()).collect();
     Ok(Costume {
         fighter,
         slot,

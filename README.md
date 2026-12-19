@@ -12,7 +12,7 @@ content. Keep your disc image and the extracted files private.
 | `.DAT` archives (`olnk`) and packages | done |
 | Compression ("nlz") | done |
 | Fighter models: skeleton, bind pose, skin weights, strips, UVs | done: 19 fighters, 45 costumes |
-| Textures (256×256 twiddled YUV 4:2:2) | done; transparent texels (shown green/magenta) not yet keyed out |
+| Textures (256×256 twiddled pages: YUV 4:2:2, ARGB 4444, ARGB 1555, RGB 565 picked per strip state) | done, with transparency |
 | Motions (`HUMAN.DAT` slot 4 packages), weapons, stages, moves | not started |
 
 Fighter names come from looking at the models; the game's own roster table is not decoded yet.
