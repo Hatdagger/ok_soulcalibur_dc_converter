@@ -15,7 +15,7 @@ content. Keep your disc image and the extracted files private.
 | Textures (256×256 twiddled pages: YUV 4:2:2, ARGB 4444, ARGB 1555, RGB 565 picked per strip state) | done, with transparency |
 | Weapons (`HUMAN.DAT` slots 5, 6, 8) | done: 51 weapon models |
 | Stages (`STAGE.DAT`: placed pieces, sky, ring; page formats read from the pages) | done: 23 stages; 4-bit paletted textures and animated water (part 0) not yet |
-| Motions (`HUMAN.DAT` slot 4, part 0): delta-packed channels, root position, 18 bone rotations | done: about 6,200 motions as glTF animations (`motions/fNN_motions.glb`); a second packing (about 55 per fighter) and 6 extra channels not read yet |
+| Motions (`HUMAN.DAT` slot 4, part 0): delta-packed channels, root position, 18 bone rotations; keyframed motions (walks and others) that place the hands and feet | done: all 6,304 motions as glTF animations (`motions/fNN_motions.glb`), keyframed ones with their limbs solved to reach the hands and feet (the game's own solver not reproduced: elbows and knees bend the way they do in the rest pose); 6 extra channels not read yet |
 | Moves (`HUMAN.DAT` slot 4, parts 2 and 3: actions and their names, command lists, hit records) | started: `moves/fNN.json` gives each fighter's stance, walks, guard, a hit reaction, a down pose and the neutral A / B / K (and two-button) strikes with damage, live frames, height and hitting bone; transition conditions, the other tables and the shared motions (numbers 4096 and up) not read yet |
 
 Fighter names come from looking at the models; the order matches the voice-test list in `1ST_READ.BIN` (Mitsurugi, Mina, Taki, Maxi, Voldo, …). The game's own roster table is not decoded yet.

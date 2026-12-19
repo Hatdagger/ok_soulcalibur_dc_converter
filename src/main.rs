@@ -101,7 +101,7 @@ fn main() -> Result<()> {
     for (f, costumes) in all.iter().enumerate() {
         let Some(c) = costumes.first() else { continue };
         let mut skipped = 0;
-        let list = match fighters::motions(&data, f, &mut |_, _| skipped += 1) {
+        let mut list = match fighters::motions(&data, f, &mut |_, _| skipped += 1) {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("fighter {f} motions: {e:#}");
@@ -109,8 +109,9 @@ fn main() -> Result<()> {
             }
         };
         if skipped > 0 {
-            eprintln!("fighter {f}: {skipped} motions use a packing not read yet");
+            eprintln!("fighter {f}: {skipped} motions not read");
         }
+        ok_soulcalibur_dc_converter::reach::solve_all(&mut list, &c.model);
         nmot += list.len();
         let name = format!("f{f:02}_motions");
         let file = format!("motions/{name}.glb");

@@ -14,15 +14,15 @@
 //! (`rx, ry, rz` as a bone's rest rotation), except that bones 5, 9, 13 and 16 (elbows and knees) store `rz` only.
 //! Channels after those are not identified yet.
 //!
-//! Some motions use another packing, marked by bit `0x10` of the byte at `+8` (`0x14` or `0x1C` there; `+9` is
-//! `0x09` only for some fighters, e.g. Mitsurugi, while Maxi's walks have `0x08`); those are reported, not read.
-//! About 55 per fighter; read with the delta packing they give root positions tens of metres away.
+//! Motions with bit `0x10` of the byte at `+8` (`0x14` or `0x1C` there) are keyframed instead, and place the hands
+//! and feet rather than rotating the limbs (bit `0x04`, always set with it): see [`keyed`] and [`crate::reach`].
+//! About 55 per fighter, among them the walks.
 
 use anyhow::{Context, Result, ensure};
 
 /// Bones a motion drives.
 pub const BONES: usize = 18;
-/// The header bit (byte `+8`) of motions in the second packing.
+/// The header bit (byte `+8`) of keyframed motions.
 pub const SECOND_PACKING: u8 = 0x10;
 /// Bones that store only `rz`.
 pub const HINGES: [usize; 4] = [5, 9, 13, 16];
@@ -34,7 +34,25 @@ const BLOCK: usize = 8;
 pub struct Frame {
     pub root: [f32; 3],
     pub rotations: [[i16; 3]; BONES],
+    /// Where a keyframed motion puts the hands and feet: the limbs' rotations are solved from it for a skeleton
+    /// ([`crate::reach::solve`]); until then they are zero.
+    pub reach: Option<Reach>,
 }
+
+/// The hands' and feet's places and rotations in a keyframed motion's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reach {
+    /// left hand, right hand, left foot, right foot (bones 6, 10, 14, 17): relative to the root, in the model's
+    /// axes, game units
+    pub targets: [[f32; 3]; 4],
+    /// the hands' rotations relative to their forearms, the feet's in the model's axes
+    pub rotations: [[i16; 3]; 4],
+}
+
+/// The bones a keyframed motion rotates (its channels' order): waist, chest, head, left collar, right collar, hips.
+pub const REACH_BONES: [usize; 6] = [0, 1, 2, 3, 7, 11];
+/// The bones whose places a keyframed motion gives (hands, then feet).
+pub const REACH_ENDS: [usize; 4] = [6, 10, 14, 17];
 
 #[derive(Debug, Clone)]
 pub struct Motion {
@@ -128,11 +146,119 @@ pub fn unpack(m: &[u8]) -> Result<Vec<Vec<i32>>> {
     Ok(out)
 }
 
+/// A key's value: bits 16–30, doubled (bit 31 says which way an angle wraps on the way to it).
+fn key_value(w: u32) -> i32 {
+    i32::from((((w >> 16) & 0x7fff) << 1) as u16 as i16)
+}
+
+/// A key's slope per frame: its low 16 bits as a sign, a 5-bit exponent (bias 16) and a 10-bit mantissa.
+fn key_slope(w: u32) -> f32 {
+    let lo = w & 0xffff;
+    if lo == 0 {
+        return 0.0;
+    }
+    let m = 1.0 + (lo & 0x3ff) as f32 / 1024.0;
+    let v = m * 2f32.powi(((lo >> 10) & 31) as i32 - 16);
+    if lo & 0x8000 != 0 { -v } else { v }
+}
+
+/// Unpacks a keyframed motion's channels, frame by frame. After the header, each channel in turn: a count `n` of
+/// keys, `n - 1` frame spans between them (a byte each, padded to an even length), then `n` `u32` keys. Between
+/// keys the value follows a cubic Hermite curve through both keys' values and slopes.
+pub fn keyed(m: &[u8]) -> Result<Vec<Vec<i32>>> {
+    let frames = u16_at(m, 0)? as usize;
+    let n = u16_at(m, 2)? as usize / 2;
+    ensure!(
+        frames > 0 && (50..=0x100).contains(&n),
+        "a keyframed motion of {frames} frames, {n} channels"
+    );
+    let mut out = vec![vec![0i32; n]; frames];
+    let mut p = 0x0E;
+    for c in 0..n {
+        let count = *m.get(p).context("a keyframed motion's channels run out")? as usize;
+        ensure!(count > 0, "a channel of no keys");
+        let spans = m.get(p + 1..p + count).context("a channel's spans")?;
+        let at = p + count.div_ceil(2) * 2;
+        let keys: Vec<u32> = (0..count)
+            .map(|k| {
+                let b = m
+                    .get(at + 4 * k..at + 4 * k + 4)
+                    .context("a channel's keys")?;
+                Ok(u32::from_le_bytes(b.try_into()?))
+            })
+            .collect::<Result<_>>()?;
+        p = at + 4 * count;
+        for (f, row) in out.iter_mut().enumerate() {
+            // (as the game: walk the spans while the time left reaches the next key)
+            let mut t = f as f32;
+            let mut k = 0;
+            while k < spans.len() && f32::from(spans[k]) <= t {
+                t -= f32::from(spans[k]);
+                k += 1;
+                if t <= 1e-6 {
+                    break;
+                }
+            }
+            if t <= 1e-6 || k + 1 >= count {
+                row[c] = key_value(keys[k.min(count - 1)]);
+                continue;
+            }
+            let d = f32::from(spans[k]);
+            let (s, w0, w1) = (t / d, keys[k], keys[k + 1]);
+            let (s2, s3) = (s * s, s * s * s);
+            let p0 = key_value(w0) as f32;
+            let mut p1 = key_value(w1) as f32;
+            if w1 & 0x8000_0000 != 0 {
+                if p1 > p0 {
+                    p1 -= 65536.0;
+                }
+            } else if p0 > p1 {
+                p1 += 65536.0;
+            }
+            let v = (s3 - 2.0 * s2 + s) * key_slope(w0) * d
+                + p0 * (2.0 * s3 - 3.0 * s2 + 1.0)
+                + p1 * (3.0 * s2 - 2.0 * s3)
+                + d * (s3 - s2) * key_slope(w1);
+            row[c] = i32::from(v as i32 as u16 as i16);
+        }
+    }
+    Ok(out)
+}
+
+fn root(ch: &[i32]) -> [f32; 3] {
+    let a = ch[0] as f32 * std::f32::consts::TAU / 65536.0;
+    let (h, d) = (ch[1] as f32 / 1000.0, ch[2] as f32 / 1000.0);
+    [d * a.sin(), h, d * a.cos()]
+}
+
+/// A keyframed frame from its channels: the root, the scalar, the six rotated bones, then the hands and feet (each a
+/// place in 1/16000 game units and a rotation).
+pub fn reach_frame(ch: &[i32]) -> Result<Frame> {
+    ensure!(ch.len() >= 46, "a frame of {} channels", ch.len());
+    let mut rotations = [[0i16; 3]; BONES];
+    let three = |c: usize| [ch[c] as i16, ch[c + 1] as i16, ch[c + 2] as i16];
+    for (k, &b) in REACH_BONES.iter().enumerate() {
+        rotations[b] = three(4 + 3 * k);
+    }
+    let mut reach = Reach {
+        targets: [[0.0; 3]; 4],
+        rotations: [[0; 3]; 4],
+    };
+    for k in 0..4 {
+        let c = 22 + 6 * k;
+        reach.targets[k] = [ch[c], ch[c + 1], ch[c + 2]].map(|v| v as f32 / 16000.0);
+        reach.rotations[k] = three(c + 3);
+    }
+    Ok(Frame {
+        root: root(ch),
+        rotations,
+        reach: Some(reach),
+    })
+}
+
 /// A frame's root position and rotations from its channels.
 pub fn frame(ch: &[i32]) -> Result<Frame> {
     ensure!(ch.len() >= 50, "a frame of {} channels", ch.len());
-    let a = ch[0] as f32 * std::f32::consts::TAU / 65536.0;
-    let (h, d) = (ch[1] as f32 / 1000.0, ch[2] as f32 / 1000.0);
     let mut rotations = [[0i16; 3]; BONES];
     let mut c = 4;
     for (b, r) in rotations.iter_mut().enumerate() {
@@ -145,25 +271,30 @@ pub fn frame(ch: &[i32]) -> Result<Frame> {
         }
     }
     Ok(Frame {
-        root: [d * a.sin(), h, d * a.cos()],
+        root: root(ch),
         rotations,
+        reach: None,
     })
 }
 
 /// A motion's frames.
 pub fn motion(m: &[u8], index: usize) -> Result<Motion> {
     ensure!(m.len() >= 0x0E, "a motion of {} bytes", m.len());
-    ensure!(
-        m[8] & SECOND_PACKING == 0,
-        "motion {index} uses a packing not read yet ({:#04x} {:#04x})",
-        m[8],
-        m[9]
-    );
-    let channels = unpack(m)?;
-    let frames = channels
-        .iter()
-        .map(|c| frame(c))
-        .collect::<Result<Vec<_>>>()?;
+    let (channels, frames) = if m[8] & SECOND_PACKING != 0 {
+        let channels = keyed(m).with_context(|| format!("motion {index}"))?;
+        let frames = channels
+            .iter()
+            .map(|c| reach_frame(c))
+            .collect::<Result<Vec<_>>>()?;
+        (channels, frames)
+    } else {
+        let channels = unpack(m)?;
+        let frames = channels
+            .iter()
+            .map(|c| frame(c))
+            .collect::<Result<Vec<_>>>()?;
+        (channels, frames)
+    };
     Ok(Motion {
         index,
         frames,
@@ -233,5 +364,29 @@ mod tests {
         m.extend_from_slice(&bits.to_le_bytes());
         let f = unpack(&m).unwrap();
         assert_eq!(f, vec![vec![100, -5], vec![101, -7]]);
+    }
+
+    #[test]
+    fn keyframes_follow_a_hermite_curve() {
+        // 3 frames, 50 channels: channel 0 goes from 100 to 300 over 2 frames with flat slopes, the rest hold 0
+        let mut m = vec![0u8; 0x0E];
+        m[0] = 3;
+        m[2] = 100;
+        m[8] = SECOND_PACKING | 4;
+        m.extend_from_slice(&[2, 2]);
+        for v in [100u32, 300] {
+            m.extend_from_slice(&((v / 2) << 16).to_le_bytes());
+        }
+        for _ in 1..50 {
+            m.extend_from_slice(&[1, 0xff]);
+            m.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let f = keyed(&m).unwrap();
+        assert_eq!([f[0][0], f[1][0], f[2][0]], [100, 200, 300]);
+        assert!(f.iter().all(|r| r[1..].iter().all(|&v| v == 0)));
+        // a slope of 1.0 per frame: exponent 16, no mantissa
+        assert_eq!(key_slope(16 << 10), 1.0);
+        assert_eq!(key_slope(0x8000 | (17 << 10) | 512), -3.0);
+        assert_eq!(key_value(0x8001_0000), 2);
     }
 }
