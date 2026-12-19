@@ -224,7 +224,7 @@ pub fn glb_with(c: &Costume, name: &str, motions: &[Motion]) -> Result<Vec<u8>> 
                 .iter()
                 .map(|f| {
                     let [x, y, z] = f.rotations[b];
-                    quat(&model::rotation(x, y, z))
+                    quat(&model::motion_rotation(x, y, z))
                 })
                 .collect();
             let out = bin.keys(&q, "VEC4", false);

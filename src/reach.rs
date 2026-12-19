@@ -6,7 +6,7 @@
 //!
 //! Matrices are row-vector ones, as [`crate::model`]'s.
 
-use crate::model::{Model, UNITS, rotation};
+use crate::model::{Model, UNITS, motion_angles, motion_rotation, rotation};
 use crate::motion::{BONES, Frame, Reach};
 
 type V = [f32; 3];
@@ -61,17 +61,17 @@ fn transpose(a: &M) -> M {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
 }
 fn rot(r: [i16; 3]) -> M {
-    let m = rotation(r[0], r[1], r[2]);
+    let m = motion_rotation(r[0], r[1], r[2]);
     std::array::from_fn(|i| [m[i][0], m[i][1], m[i][2]])
 }
 fn angle(a: f32) -> i16 {
     (a * 32768.0 / std::f32::consts::PI).round() as i32 as u16 as i16
 }
-/// The angles `(rx, ry, rz)` of a rotation, as [`rotation`] builds it (Y, then X, then Z).
+/// The angles `(rx, ry, rz)` of a rotation, as [`motion_rotation`] builds it (X, then Y, then Z).
 pub fn euler(m: &M) -> [i16; 3] {
-    let x = m[1][2].clamp(-1.0, 1.0).asin();
-    let y = (-m[0][2]).atan2(m[2][2]);
-    let z = (-m[1][0]).atan2(m[1][1]);
+    let y = (-m[0][2]).clamp(-1.0, 1.0).asin();
+    let z = m[0][1].atan2(m[0][0]);
+    let x = m[1][2].atan2(m[2][2]);
     [angle(x), angle(y), angle(z)]
 }
 
@@ -91,7 +91,11 @@ impl Rig {
                 .iter()
                 .map(|b| b.position.map(|p| f32::from(p) / UNITS))
                 .collect(),
-            rest: b.iter().map(|b| b.rotation).collect(),
+            // (in the motions' rotation order, which the solver works in)
+            rest: b
+                .iter()
+                .map(|b| motion_angles(&rotation(b.rotation[0], b.rotation[1], b.rotation[2])))
+                .collect(),
         }
     }
     /// Rotations and places of the first `BONES` bones.
