@@ -24,7 +24,7 @@ pub fn untwiddle(i: usize) -> (usize, usize) {
     (x, y)
 }
 
-fn rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+pub(crate) fn rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     let (y, u, v) = (f32::from(y), f32::from(u) - 128.0, f32::from(v) - 128.0);
     let c = |x: f32| x.round().clamp(0.0, 255.0) as u8;
     [

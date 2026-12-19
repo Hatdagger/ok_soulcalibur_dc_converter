@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail};
 use ok_converter_common::disc::{Disc, Iso};
-use ok_soulcalibur_dc_converter::{fighters, gltf, moves, stage};
+use ok_soulcalibur_dc_converter::{ending, fighters, gltf, moves, stage};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -184,6 +184,39 @@ fn main() -> Result<()> {
     } else {
         eprintln!("no STAGE.DAT: stages skipped");
     }
+    // the arcade endings: each illustration as a PNG, the pages' lines in the catalog
+    let mut endings = 0;
+    if let Some(d) = src.read("KENDING.DAT")? {
+        let dir = out.join("endings");
+        std::fs::create_dir_all(&dir)?;
+        for (f, entry) in catalog.iter_mut().enumerate() {
+            let e = match ending::ending(&d, f) {
+                Ok(Some(e)) => e,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("fighter {f}: {e:#}");
+                    continue;
+                }
+            };
+            let mut pictures = Vec::new();
+            for (k, p) in e.pictures.iter().enumerate() {
+                let file = format!("endings/f{f:02}_{k}.png");
+                image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba.clone())
+                    .context("illustration size")?
+                    .save(out.join(&file))?;
+                pictures.push(file);
+            }
+            let pages: Vec<_> = e
+                .pages
+                .iter()
+                .map(|p| json!({"picture": p.picture, "lines": p.lines}))
+                .collect();
+            entry["ending"] = json!({"pictures": pictures, "pages": pages});
+            endings += 1;
+        }
+    } else {
+        eprintln!("no KENDING.DAT: endings skipped");
+    }
     std::fs::write(
         out.join("catalog.json"),
         serde_json::to_vec_pretty(&json!({"fighters": catalog, "stages": stage_list}))?,
@@ -191,7 +224,7 @@ fn main() -> Result<()> {
     let n: usize = all.iter().map(Vec::len).sum();
     let w: usize = weapons.iter().map(Vec::len).sum();
     eprintln!(
-        "wrote {n} costumes, {w} weapons, {nmot} motions and {} stages of {} fighter slots to {}",
+        "wrote {n} costumes, {w} weapons, {nmot} motions, {} stages and {endings} endings of {} fighter slots to {}",
         stage_list.len(),
         all.len(),
         out.display()
