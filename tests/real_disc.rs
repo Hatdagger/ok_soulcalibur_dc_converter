@@ -44,3 +44,25 @@ fn every_costume_reads() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn move_tables_read() {
+    let Ok(path) = std::env::var("OK_SCDC_HUMAN") else {
+        return;
+    };
+    let d = std::fs::read(path).unwrap();
+    // fighters with a motion slot of their own; Ivy (10) has no condition-free neutral strike read yet
+    for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 16, 17, 19] {
+        let motions = fighters::motions(&d, f, &mut |_, _| ()).unwrap();
+        let m = ok_soulcalibur_dc_converter::moves::moves(&d, f, &motions).unwrap();
+        assert!(
+            m.guard.is_some() && m.hit.is_some() && m.down.is_some(),
+            "fighter {f}: {m:?}"
+        );
+        assert!(m.strikes.len() >= 3, "fighter {f}: {:?}", m.strikes);
+        for s in &m.strikes {
+            assert!(s.live[0] <= s.live[1] && s.damage > 0, "fighter {f}: {s:?}");
+        }
+    }
+}

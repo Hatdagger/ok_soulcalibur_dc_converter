@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail};
 use ok_converter_common::disc::{Disc, Iso};
-use ok_soulcalibur_dc_converter::{fighters, gltf, stage};
+use ok_soulcalibur_dc_converter::{fighters, gltf, moves, stage};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -117,6 +117,18 @@ fn main() -> Result<()> {
         std::fs::write(out.join(&file), gltf::glb_with(c, &name, &list)?)?;
         if let Some(entry) = catalog.get_mut(f) {
             entry["motions"] = json!({"file": file, "count": list.len()});
+        }
+        // what the motions are for, as OpenKumite reads it
+        match moves::moves(&data, f, &list) {
+            Ok(m) => {
+                let file = format!("moves/f{f:02}.json");
+                std::fs::create_dir_all(out.join("moves"))?;
+                std::fs::write(out.join(&file), m.json())?;
+                if let Some(entry) = catalog.get_mut(f) {
+                    entry["moves"] = json!(file);
+                }
+            }
+            Err(e) => eprintln!("fighter {f} moves: {e:#}"),
         }
     }
     let weapons = fighters::weapons(&data, &mut |f, s, e| {

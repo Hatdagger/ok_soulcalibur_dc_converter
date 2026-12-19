@@ -6,6 +6,7 @@ pub mod fighters;
 pub mod gltf;
 pub mod model;
 pub mod motion;
+pub mod moves;
 pub mod nlz;
 pub mod olnk;
 pub mod stage;
