@@ -62,13 +62,29 @@ fn main() -> Result<()> {
         let name = fighters::NAMES.get(f).copied().unwrap_or("");
         catalog.push(json!({"fighter": f, "name": name, "costumes": list}));
     }
+    let weapons = fighters::weapons(&data, &mut |f, s, e| {
+        eprintln!("fighter {f} weapon {s}: {e:#}")
+    })?;
+    for (f, list) in weapons.iter().enumerate() {
+        let mut items = Vec::new();
+        for c in list {
+            let name = format!("f{f:02}_w{}", c.slot);
+            let file = format!("fighters/{name}.glb");
+            std::fs::write(out.join(&file), gltf::glb(c, &name)?)?;
+            items.push(json!({"slot": c.slot, "file": file, "bones": c.model.bones.len(), "pages": c.pages.len()}));
+        }
+        if let Some(entry) = catalog.get_mut(f) {
+            entry["weapons"] = json!(items);
+        }
+    }
     std::fs::write(
         out.join("catalog.json"),
         serde_json::to_vec_pretty(&json!({"fighters": catalog}))?,
     )?;
     let n: usize = all.iter().map(Vec::len).sum();
+    let w: usize = weapons.iter().map(Vec::len).sum();
     eprintln!(
-        "wrote {n} costumes of {} fighter slots to {}",
+        "wrote {n} costumes and {w} weapons of {} fighter slots to {}",
         all.len(),
         out.display()
     );

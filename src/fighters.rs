@@ -1,6 +1,7 @@
 //! `HUMAN.DAT`: the fighters. Its `olnk` archive has ten slots per fighter. Slots 0–3 are costumes (packages of 9
-//! parts; part 0 holds the compressed model then its texture pages); slot 4 holds an 8-part package (motions,
-//! not decoded yet); slots 5, 6 and 8 hold image packages; the rest are empty.
+//! parts; part 0 holds the compressed model then its texture pages, part 2 a low-detail copy); slot 4 holds an
+//! 8-part package (motions, not decoded yet); slots 5, 6 and 8 are weapons (the compressed model, then its texture
+//! pages, if it has its own); the rest are empty.
 
 use crate::{model, nlz, olnk, texture};
 use anyhow::{Context, Result, ensure};
@@ -46,16 +47,9 @@ pub struct Costume {
     pub pages: Vec<Vec<u8>>,
 }
 
-/// The costume package `pkg`'s model and pages.
-pub fn costume(pkg: &[u8], fighter: usize, slot: usize) -> Result<Costume> {
-    let parts = olnk::parts(pkg)?;
-    ensure!(
-        parts.len() == 9,
-        "a costume package of {} parts",
-        parts.len()
-    );
-    let first = olnk::parts(parts[0])?;
-    let (packed, pages) = first.split_first().context("an empty costume")?;
+/// A model and its pages from a package of the compressed model then the pages.
+fn piece(parts: &[&[u8]], fighter: usize, slot: usize) -> Result<Costume> {
+    let (packed, pages) = parts.split_first().context("an empty package")?;
     let (data, _) = nlz::decompress(packed, MODEL_LIMIT).context("the model's compressed data")?;
     let model = model::parse(&data).context("the model")?;
     for (k, p) in pages.iter().enumerate() {
@@ -72,6 +66,51 @@ pub fn costume(pkg: &[u8], fighter: usize, slot: usize) -> Result<Costume> {
         model,
         pages,
     })
+}
+
+/// The costume package `pkg`'s model and pages.
+pub fn costume(pkg: &[u8], fighter: usize, slot: usize) -> Result<Costume> {
+    let parts = olnk::parts(pkg)?;
+    ensure!(
+        parts.len() == 9,
+        "a costume package of {} parts",
+        parts.len()
+    );
+    piece(&olnk::parts(parts[0])?, fighter, slot)
+}
+
+/// The weapon package `pkg`'s model and pages (none when it uses the costume's).
+pub fn weapon(pkg: &[u8], fighter: usize, slot: usize) -> Result<Costume> {
+    piece(&olnk::parts(pkg)?, fighter, slot)
+}
+
+/// Weapon slots.
+pub const WEAPONS: [usize; 3] = [5, 6, 8];
+
+/// The fighters' weapons in `HUMAN.DAT` (`d`), as [`costumes`] lists costumes.
+pub fn weapons(
+    d: &[u8],
+    bad: &mut dyn FnMut(usize, usize, anyhow::Error),
+) -> Result<Vec<Vec<Costume>>> {
+    let entries = olnk::entries(d).context("HUMAN.DAT")?;
+    let mut out = Vec::new();
+    for (f, slots) in entries.chunks(SLOTS).enumerate() {
+        let mut list = Vec::new();
+        for s in WEAPONS {
+            if NAMES.get(f).is_none_or(|n| n.is_empty()) {
+                continue;
+            }
+            match slots.get(s) {
+                Some(pkg) if !pkg.is_empty() => match weapon(pkg, f, s) {
+                    Ok(c) => list.push(c),
+                    Err(e) => bad(f, s, e),
+                },
+                _ => {}
+            }
+        }
+        out.push(list);
+    }
+    Ok(out)
 }
 
 /// The fighters' costumes in `HUMAN.DAT` (`d`): for each fighter, its costumes in slot order. A costume that does
